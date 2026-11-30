@@ -1,10 +1,11 @@
 "use client";
 
 import { LinkedText } from "./LinkedText";
-import { useId } from "react";
+import { useId, type DragEvent } from "react";
 import { taskAgeInDays, taskCreationTime, type TaskGroup } from "../../lib/board-tasks";
 import { PRIORITIES, type Task } from "../../lib/task-types";
 import { hasFiredReminder } from "../../lib/task-reminders";
+import { writeTaskDragData } from "../../lib/task-drag";
 import { JiraTaskLink, WebJiraLink } from "./JiraTaskLink";
 const formatDate = (value: string) => new Date(value.includes("T") ? value : `${value.replace(" ", "T")}Z`).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 function TaskAgeBadge({ task, compact = false }: { task: Task; compact?: boolean }) {
@@ -32,7 +33,14 @@ export function TaskGroupCard({ group, filterSubtasks = false, checked, selected
   const open = () => { if (task) onOpen(task.id); };
   const isOpen = task?.id === selectedId || group.children.some((child) => child.id === selectedId);
   const reminderFired = Boolean(task && hasFiredReminder(task)) || group.children.some(hasFiredReminder);
-  const renderChild = (child: Task) => <div className={`card-subtask priority-surface-${child.priority} ${child.archived ? "subtask-done" : ""} ${child.id === selectedId ? "subtask-open" : ""}`} data-task-key={child.jiraKey} key={child.id} onContextMenu={(event) => { if (onContextMenu) { event.preventDefault(); event.stopPropagation(); onContextMenu(child, event); } }} onDragEnter={(event) => event.preventDefault()} onDragOver={(event) => { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "move"; }} draggable={Boolean(onDragStart && !disabled && !task?.archived && !child.archived)} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", String(child.id)); onDragStart?.(child.id); }} onDragEnd={(event) => { event.stopPropagation(); onDragEnd?.(); }} onDrop={onSubtaskDrop ? (event) => { event.preventDefault(); event.stopPropagation(); if (!onSubtaskDrop(child.id)) onDrop?.(event); } : undefined}>
+  function startTaskDrag(event: DragEvent<HTMLElement>, dragged: Task) {
+    event.stopPropagation();
+    if (!onDragStart || disabled || task?.archived || dragged.archived) return;
+    if (event.target instanceof Element && event.target.closest("a[href]")) return;
+    writeTaskDragData(event.dataTransfer, dragged);
+    onDragStart(dragged.id);
+  }
+  const renderChild = (child: Task) => <div className={`card-subtask priority-surface-${child.priority} ${child.archived ? "subtask-done" : ""} ${child.id === selectedId ? "subtask-open" : ""}`} data-task-key={child.jiraKey} key={child.id} onContextMenu={(event) => { if (onContextMenu) { event.preventDefault(); event.stopPropagation(); onContextMenu(child, event); } }} onDragEnter={(event) => event.preventDefault()} onDragOver={(event) => { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "move"; }} draggable={Boolean(onDragStart && !disabled && !task?.archived && !child.archived)} onDragStart={(event) => startTaskDrag(event, child)} onDragEnd={(event) => { event.stopPropagation(); onDragEnd?.(); }} onDrop={onSubtaskDrop ? (event) => { event.preventDefault(); event.stopPropagation(); if (!onSubtaskDrop(child.id)) onDrop?.(event); } : undefined}>
       <div className="subtask-line"><input type="checkbox" aria-label={`Select ${child.title}`} checked={checked.has(child.id)} disabled={disabled || !selectable.has(child.id)} onChange={() => onToggle(child.id)} /><JiraTaskLink jiraKey={child.jiraKey} onOpen={() => onOpen(child.id)} disabled={disabled} /><span className="subtask-separator" aria-hidden="true">|</span><button type="button" className="subtask-title" aria-current={child.id === selectedId ? "true" : undefined} onClick={() => onOpen(child.id)}>{child.title}</button><TaskAgeBadge task={child} compact /></div>
       <div className="subtask-meta"><span className="subtask-state">{child.archived ? "✓ " : ""}{child.state || (child.archived ? "Done" : "Active")}</span><WebJiraLink jiraKey={child.jiraKey} href={child.jiraUrl} /></div>
       {child.tags?.length ? <div className="card-tags" aria-label={`Tags on ${child.title}`}>{child.tags.map((tag) => <button type="button" key={tag.id} onClick={() => onTagFilter(tag.id)} title={`Filter by ${tag.name}`}>{tag.name}</button>)}</div> : null}
@@ -40,7 +48,7 @@ export function TaskGroupCard({ group, filterSubtasks = false, checked, selected
       {child.syncStatus !== "synced" ? <small className="subtask-pending">{child.syncStatus === "attention" ? "Sync needs attention" : "Pending sync"}</small> : null}
       {child.comments?.[0] ? <p className="subtask-comment"><strong>{child.comments[0].author}:</strong> <LinkedText text={child.comments[0].body} /></p> : null}
     </div>;
-  return <article className={`task-card priority-surface-${tint.priority} ${task && checked.has(task.id) ? "checked" : ""} ${isOpen ? "task-open" : ""} ${reminderFired ? "reminder-due" : ""}`} data-task-key={task?.jiraKey || group.key} onContextMenu={(event) => { if (task && onContextMenu) { event.preventDefault(); event.stopPropagation(); onContextMenu(task, event); } }} draggable={Boolean(onDragStart && task && !disabled && !task.archived)} onDragStart={(event) => { event.stopPropagation(); if (task) { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", String(task.id)); onDragStart?.(task.id); } }} onDragEnd={onDragEnd} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; }} onDrop={onDrop} onClick={(event) => { if (!(event.target as HTMLElement).closest("button,a,input,select,textarea,label,summary") && !window.getSelection()?.toString()) open(); }}>
+  return <article className={`task-card priority-surface-${tint.priority} ${task && checked.has(task.id) ? "checked" : ""} ${isOpen ? "task-open" : ""} ${reminderFired ? "reminder-due" : ""}`} data-task-key={task?.jiraKey || group.key} onContextMenu={(event) => { if (task && onContextMenu) { event.preventDefault(); event.stopPropagation(); onContextMenu(task, event); } }} draggable={Boolean(onDragStart && task && !disabled && !task.archived)} onDragStart={(event) => { if (task) startTaskDrag(event, task); }} onDragEnd={onDragEnd} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; }} onDrop={onDrop} onClick={(event) => { if (!(event.target as HTMLElement).closest("button,a,input,select,textarea,label,summary") && !window.getSelection()?.toString()) open(); }}>
     {task ? <>
       <div className="card-top"><input type="checkbox" aria-label={`Select ${task.title}`} checked={checked.has(task.id)} disabled={disabled || !selectable.has(task.id)} onChange={() => onToggle(task.id)} /><span className={`priority priority-${task.priority}`}>{PRIORITIES[task.priority]}</span><span className="source-label issue-links">{task.source === "jira" ? <><JiraTaskLink jiraKey={task.jiraKey} onOpen={open} disabled={disabled} /><WebJiraLink jiraKey={task.jiraKey} href={task.jiraUrl} /></> : "Local"}</span><TaskAgeBadge task={task} /></div>
       <button type="button" className="task-title" aria-current={task.id === selectedId ? "true" : undefined} onClick={open}>{task.title}</button>

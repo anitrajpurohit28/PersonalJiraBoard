@@ -13,10 +13,15 @@ internal static class TaskbarIdentity
     private static readonly PropertyKey RelaunchDisplayName = new(AppUserModelFormat, 4);
     private static readonly PropertyKey AppUserModelId = new(AppUserModelFormat, 5);
 
-    internal static void Apply(IntPtr window, string displayName)
+    internal static void SetProcessIdentity()
+    {
+        Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID(ApplicationId));
+    }
+
+    internal static void Apply(IntPtr window, string displayName, Action<string> log)
     {
         var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Launcher path unavailable.");
-        var icon = GetIconPath();
+        var icon = GetShellIcon(executable, log);
         var store = GetWindowProperties(window);
         try
         {
@@ -27,6 +32,7 @@ internal static class TaskbarIdentity
             SetProperty(store, AppUserModelId, ApplicationId);
         }
         finally { Marshal.ReleaseComObject(store); }
+        log("[windows] Taskbar icon registered and readable by the Windows shell.");
     }
 
     internal static void Clear(IntPtr window)
@@ -40,6 +46,31 @@ internal static class TaskbarIdentity
             SetProperty(store, AppUserModelId, null);
         }
         finally { Marshal.ReleaseComObject(store); }
+    }
+
+    private static string GetShellIcon(string executable, Action<string> log)
+    {
+        try
+        {
+            var path = GetIconPath();
+            if (CanExtractIcon(path)) return path;
+            log("[windows] Taskbar icon file could not be read by the shell. Trying the launcher resource.");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log($"[windows] Taskbar icon file unavailable: {error.Message}");
+        }
+        if (CanExtractIcon(executable)) return executable;
+        throw new InvalidOperationException("The Windows shell could not extract the launcher icon.");
+    }
+
+    private static bool CanExtractIcon(string path)
+    {
+        const uint sizes = (16u << 16) | 32u;
+        var result = SHDefExtractIconW(path, 0, 0, out var large, out var small, sizes);
+        if (large != IntPtr.Zero) DestroyIcon(large);
+        if (small != IntPtr.Zero && small != large) DestroyIcon(small);
+        return result == 0 && large != IntPtr.Zero && small != IntPtr.Zero;
     }
 
     private static string GetIconPath()
@@ -91,6 +122,17 @@ internal static class TaskbarIdentity
     [DllImport("shell32.dll", ExactSpelling = true)]
     private static extern int SHGetPropertyStoreForWindow(IntPtr window, in Guid interfaceId,
         [MarshalAs(UnmanagedType.Interface)] out IPropertyStore store);
+
+    [DllImport("shell32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string applicationId);
+
+    [DllImport("shell32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int SHDefExtractIconW(string iconPath, int index, uint flags,
+        out IntPtr large, out IntPtr small, uint sizes);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyIcon(IntPtr icon);
 
     [ComImport]
     [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]

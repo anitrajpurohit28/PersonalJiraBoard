@@ -30,7 +30,7 @@ import { AreaManager } from "./AreaManager";
 import { TaskArea } from "./TaskArea";
 import type { TaskArea as Area, AreaSyncInfo } from "../../lib/task-areas";
 import type { TaskTag } from "../../lib/task-tags";
-import { pendingAreaCounts, completedTaskWeeks } from "../../lib/board-summary";
+import { pendingAreaCounts, completedTaskWeeks, countTasksByLevel, taskCountLabel } from "../../lib/board-summary";
 import { reminderKey, remindersToFire } from "../../lib/task-reminders";
 
 type Changes = { title: string; priority: Priority; status: Status; notifyAt: string | null };
@@ -194,7 +194,7 @@ export default function PersonalBoard() {
   const collapsibleGroups = groups.filter((group) => group.children.some((child) => !tagIds.length || group.matches.some((match) => match.id === child.id)));
   const allSubtasksCollapsed = collapsibleGroups.length > 0 && collapsibleGroups.every((group) => collapsedSubtasks.has(collapseKey(group)));
   const visible = groups.flatMap((group) => selectableGroupTasks(group, expandedCompletedSubtasks.has(collapseKey(group)) && !collapsedSubtasks.has(collapseKey(group))));
-  const countEntries = (rows: TaskGroup[]) => rows.reduce((count, group) => count + selectableGroupTasks(group, expandedCompletedSubtasks.has(collapseKey(group)) && !collapsedSubtasks.has(collapseKey(group))).length, 0);
+  const countEntries = (rows: TaskGroup[]) => countTasksByLevel(rows.flatMap((group) => selectableGroupTasks(group, expandedCompletedSubtasks.has(collapseKey(group)) && !collapsedSubtasks.has(collapseKey(group)))));
   const activeCount = countEntries(activeGroups), doneCount = countEntries(doneGroups);
   const completedWeeks = view === "done" ? completedTaskWeeks(groups) : [];
   const checkedVisible = visible.filter((task) => checked.has(task.id));
@@ -399,8 +399,8 @@ export default function PersonalBoard() {
 
       <section className={`board-controls${tags.length ? " has-tags" : ""}`} aria-label="Board controls">
         <div className="segmented task-views" aria-label="Task view">
-          <button aria-pressed={view === "active"} onClick={() => setView("active")}>Active ({activeCount})</button>
-          <button aria-pressed={view === "done"} onClick={() => setView("done")}>Done ({doneCount})</button>
+          <button aria-pressed={view === "active"} onClick={() => setView("active")} title="Main tasks – subtasks">Active {taskCountLabel(activeCount)}</button>
+          <button aria-pressed={view === "done"} onClick={() => setView("done")} title="Main tasks – subtasks">Done {taskCountLabel(doneCount)}</button>
         </div>
         <div className="toolbar-search">
           <label className="toolbar-label" htmlFor="board-search">Search</label>
@@ -436,7 +436,7 @@ export default function PersonalBoard() {
           {rows.map((group) => <TaskGroupCard key={group.key} group={group} onContextMenu={openTaskMenu} filterSubtasks={tagIds.length > 0} onTagFilter={toggleTagFilter} completedSubtasksExpanded={expandedCompletedSubtasks.has(collapseKey(group))} onToggleCompletedSubtasks={() => toggleCompletedSubtasks(collapseKey(group))} subtasksCollapsed={collapsedSubtasks.has(collapseKey(group))} onToggleSubtasks={() => setSubtasksCollapsed([collapseKey(group)], !collapsedSubtasks.has(collapseKey(group)))} checked={checked} selectedId={selectedId} disabled={busy} onToggle={toggle} onOpen={(id) => { setError(""); setSelectedId(id); }} onMove={(task) => void move(task, task.archived ? "restore" : "done")} onDragStart={setDraggingId} onDragEnd={() => setDraggingId(null)} onSubtaskDrop={(before) => { if (!group.parent || tasks.find((task) => task.id === draggingId)?.parentKey !== group.parent.jiraKey) return false; void dropSubtask(group.parent.jiraKey, before); return true; }} onDrop={(event) => { event.preventDefault(); event.stopPropagation(); void drop(column, group.parent?.id); }} />)}
           {!rows.length ? <p className="column-empty">No tasks</p> : null}
         </section>;
-      })}</section> : view === "done" ? <section className="done-weeks" aria-label="Completed tasks">{completedWeeks.map((week) => <section className="done-week" key={week.key} aria-labelledby={`done-week-${week.key}`}><h2 id={`done-week-${week.key}`}>{week.label}<span>{countEntries(week.groups)}</span></h2><div className="done-list">{week.groups.map(renderListGroup)}</div></section>)}</section> : <section className="done-list" aria-label={view === "overdue" ? "Overdue tasks" : "Tasks with reminders"}>{groups.map(renderListGroup)}</section>}
+      })}</section> : view === "done" ? <section className="done-weeks" aria-label="Completed tasks">{completedWeeks.map((week) => <section className="done-week" key={week.key} aria-labelledby={`done-week-${week.key}`}><h2 id={`done-week-${week.key}`}>{week.label}<span title="Main tasks – subtasks">{taskCountLabel(countEntries(week.groups))}</span></h2><div className="done-list">{week.groups.map(renderListGroup)}</div></section>)}</section> : <section className="done-list" aria-label={view === "overdue" ? "Overdue tasks" : "Tasks with reminders"}>{groups.map(renderListGroup)}</section>}
 
       {showAreas ? <AreaManager areas={areas} sync={areaSync} onChanged={refresh} onClose={() => setShowAreas(false)} /> : null}
       {showTags ? <TagManager tags={tags} onChanged={tagsChanged} onClose={() => setShowTags(false)} /> : null}

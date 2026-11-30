@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { openNodeD1, databasePath } from '../local/node-d1.mjs';
@@ -69,4 +71,42 @@ test('Windows still refuses to choose between multiple task databases', () => {
     writeFileSync(native, '');
     assert.throws(() => databasePath(directory), /Multiple local task databases/);
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('two local board processes can write the existing task database without losing either change', { timeout: 10000 }, async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'pjb-shared-db-'));
+  const legacy = path.join(directory, 'v3/d1/miniflare-D1DatabaseObject', 'existing.sqlite');
+  let second;
+  let child;
+  let exit;
+  try {
+    const first = openNodeD1(legacy);
+    try {
+      await first.prepare("CREATE TABLE tasks AS SELECT 'Existing local task' AS title").run();
+    } finally { first.close(); }
+
+    child = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { DatabaseSync } from 'node:sqlite';
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec("BEGIN IMMEDIATE; INSERT INTO tasks VALUES ('Browser task')");
+      console.log('locked');
+      setTimeout(() => { db.exec('COMMIT'); db.close(); }, 350);
+    `, legacy], { stdio: ['ignore', 'pipe', 'inherit'] });
+    exit = once(child, 'exit');
+    await Promise.race([
+      once(child.stdout, 'data'),
+      exit.then(() => { throw new Error('The first board exited before it acquired the write lock.'); }),
+    ]);
+
+    second = openNodeD1(databasePath(directory));
+    await second.batch([second.prepare("INSERT INTO tasks VALUES ('Desktop task')")]);
+    assert.equal((await exit)[0], 0);
+    const result = await second.prepare("SELECT title FROM tasks ORDER BY rowid").all();
+    assert.deepEqual(result.results.map(row => row.title), ['Existing local task', 'Browser task', 'Desktop task']);
+  } finally {
+    second?.close();
+    if (child && child.exitCode === null && child.signalCode === null) child.kill();
+    if (exit) await exit.catch(() => {});
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

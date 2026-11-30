@@ -28,8 +28,8 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 .connection:hover { background: var(--danger-hover); border-color: var(--danger-border); }
 .connection.connected { color: var(--success-text); background: var(--success-bg); border-color: var(--success-border); }
 .connection.connected:hover { background: var(--success-hover); border-color: var(--success-border); }
-.board-controls { display: grid; grid-template-columns: 88px minmax(180px, 1fr) 102px 238px; grid-template-areas: "view search sort priority"; align-items: center; gap: 12px; margin-bottom: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 2px 8px #24334d04; }
-.board-controls.has-tags { grid-template-columns: 88px minmax(180px, 220px) minmax(240px, 1fr) 102px 238px; grid-template-areas: "view search tags sort priority"; }
+.board-controls { display: grid; grid-template-columns: minmax(88px, max-content) minmax(180px, 1fr) 102px 238px; grid-template-areas: "view search sort priority"; align-items: center; gap: 12px; margin-bottom: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 2px 8px #24334d04; }
+.board-controls.has-tags { grid-template-columns: minmax(88px, max-content) minmax(180px, 220px) minmax(240px, 1fr) 102px 238px; grid-template-areas: "view search tags sort priority"; }
 .toolbar-tags { grid-area: tags; min-width: 0; padding-left: 10px; border-left: 1px solid var(--divider); }
 .task-views { grid-area: view; flex-direction: column; background: var(--muted-surface); }
 .task-views button { min-height: 30px; padding: 6px; font-size: 12px; white-space: nowrap; }
@@ -213,8 +213,8 @@ button.jira-task-link:hover { background: transparent; text-decoration: underlin
 .task-card.reminder-due, .task-card.reminder-due .card-subtask { --card-bg: #ffe1de; --card-border: #d66a61; --card-accent: #c13930; }
 .reminder-indicator { display: inline-block; margin-top: 7px; padding: 3px 6px; color: #fff; background: #b63229; font-size: 10px; font-weight: 650; border-radius: 4px; }
 @media(max-width: 1440px) {
-  .board-controls { grid-template-columns: 88px minmax(200px, 1fr) 102px; grid-template-areas: "view search sort" "view priority sort"; gap: 6px 12px; }
-  .board-controls.has-tags { grid-template-columns: 88px minmax(180px, 220px) minmax(160px, 1fr) 102px; grid-template-areas: "view search tags sort" "view priority tags sort"; }
+  .board-controls { grid-template-columns: minmax(88px, max-content) minmax(200px, 1fr) 102px; grid-template-areas: "view search sort" "view priority sort"; gap: 6px 12px; }
+  .board-controls.has-tags { grid-template-columns: minmax(88px, max-content) minmax(180px, 220px) minmax(160px, 1fr) 102px; grid-template-areas: "view search tags sort" "view priority tags sort"; }
   .toolbar-search { align-self: center; }
   .board-controls.has-tags .toolbar-search { align-self: end; }
   .board-controls.has-tags .toolbar-priority { align-self: start; }
@@ -238,7 +238,7 @@ button.jira-task-link:hover { background: transparent; text-decoration: underlin
 @media(max-width: 800px) { .task-modal-right { width: 100vw; } }
 @media(max-width: 650px) { .task-modal-right { width: 100%; border-radius: 0; } .modal-header-actions { gap: 6px; } .status-switcher button { flex-basis: 40%; } }
 
-@media(max-width: 380px) { .board-controls, .board-controls.has-tags { grid-template-columns: 88px minmax(0, 1fr); gap: 8px; } .task-views button { padding: 6px 4px; font-size: 11px; } .toolbar-sort { padding-left: 5px; } .toolbar-priority .choice-compact { display: block; } .toolbar-priority .choice-compact > span { margin-bottom: 5px; } }
+@media(max-width: 380px) { .board-controls, .board-controls.has-tags { grid-template-columns: minmax(88px, max-content) minmax(0, 1fr); gap: 8px; } .task-views button { padding: 6px 4px; font-size: 11px; } .toolbar-sort { padding-left: 5px; } .toolbar-priority .choice-compact { display: block; } .toolbar-priority .choice-compact > span { margin-bottom: 5px; } }
 
 /* Personal tags share the same compact controls in the board and task editor. */
 .tag-filter-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
@@ -279,8 +279,9 @@ button.tag-filter-reset:hover { background: var(--hover); color: var(--link); }
 /* Areas are exclusive workspaces; tags remain the lightweight filters within one. */
 .area-switcher { display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
 .area-options { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 4px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); box-shadow: 0 1px 3px #23365004; }
-.area-options button { display: inline-flex; align-items: center; gap: 7px; max-width: 160px; min-height: 30px; padding: 6px 11px; border: 1px solid transparent; background: transparent; border-radius: 7px; color: var(--secondary); font-size: 12px; transition: box-shadow .15s; }
-.area-options button > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.area-options button { display: inline-flex; align-items: center; gap: 4px; max-width: 160px; min-height: 30px; padding: 6px 11px; border: 1px solid transparent; background: transparent; border-radius: 7px; color: var(--secondary); font-size: 12px; transition: box-shadow .15s; }
+.area-options .area-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.area-options .area-count { flex: none; white-space: nowrap; }
 .area-options button:hover { color: var(--secondary); border-color: var(--border); background: var(--hover); }
 button.area-manage { padding: 6px 9px; border-color: transparent; color: var(--secondary); background: transparent; white-space: nowrap; font-size: 11px; }
 button.area-manage:hover { border-color: var(--border); background: var(--surface); }
@@ -303,7 +304,7 @@ button.area-manage:hover { border-color: var(--border); background: var(--surfac
 @media(max-width: 650px) { .area-switcher { flex-basis: 100%; } .area-options { flex: 1; } .area-options button { padding: 6px 9px; } }
 
 @media(min-width: 841px) and (max-width: 1100px) {
-  .board-controls.has-tags { grid-template-columns: 88px minmax(140px, 1fr) 102px 220px; grid-template-areas: "view search sort priority" "tags tags tags tags"; gap: 10px; }
+  .board-controls.has-tags { grid-template-columns: minmax(88px, max-content) minmax(140px, 1fr) 102px 220px; grid-template-areas: "view search sort priority" "tags tags tags tags"; gap: 10px; }
   .board-controls.has-tags .toolbar-search, .board-controls.has-tags .toolbar-priority { align-self: center; }
   .board-controls.has-tags .toolbar-priority { padding-left: 10px; border-left: 1px solid var(--divider); }
   .board-controls.has-tags .toolbar-tags { padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--divider); }

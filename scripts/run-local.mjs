@@ -26,7 +26,12 @@ function launch(file, args = []) {
   const child = spawn(process.execPath, [fileURLToPath(new URL(file, import.meta.url)), ...args], {
     cwd: project,
     stdio: ["inherit", "pipe", "pipe"],
-    env: { ...process.env, PORT: String(port), WRANGLER_LOG_PATH: path.join(logsDirectory, "browser-wrangler.log") },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      PJB_NODE_DATABASE: process.env.PJB_NODE_DATABASE ?? "1",
+      WRANGLER_LOG_PATH: path.join(logsDirectory, "browser-wrangler.log"),
+    },
   });
   children.add(child);
   child.stdout.on("data", (chunk) => logTo(process.stdout, chunk));

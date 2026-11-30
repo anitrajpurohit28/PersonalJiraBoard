@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pendingAreaCounts,completedTaskWeeks} from '../lib/board-summary.ts';
+import {pendingAreaCounts,completedTaskWeeks,countTasksByLevel,taskCountLabel} from '../lib/board-summary.ts';
 const task=(id,completedAt,extra={})=>({id,jiraKey:`KAN-${id}`,completedAt,archived:true,...extra});
 const group=(id,date,extra={})=>({key:`KAN-${id}`,parent:task(id,date),children:[],matches:[task(id,date)],...extra});
 function zone(name,run){const before=process.env.TZ;process.env.TZ=name;try{run();}finally{if(before===undefined)delete process.env.TZ;else process.env.TZ=before;}}
 
 test('Area badges count every unfinished task and subtask, including Unassigned, without filters or completion history',()=>{
- const tasks=[{areaId:'work',archived:false},{areaId:'work',archived:false,parentKey:'KAN-1'},{areaId:'work',archived:true},{areaId:'learn',archived:false},{areaId:null,archived:false},{areaId:'',archived:false},{areaId:'personal',archived:true}];
- const original=structuredClone(tasks);assert.deepEqual([...pendingAreaCounts(tasks)],[['work',2],['learn',1],['',2]]);assert.deepEqual(tasks,original);assert.equal(pendingAreaCounts(tasks).get('personal')||0,0);
+ const tasks=[{areaId:'work',archived:false},{areaId:'work',archived:false,parentKey:'KAN-1'},{areaId:'work',archived:true,isSubtask:true},{areaId:'learn',archived:false},{areaId:null,archived:false},{areaId:'',archived:false,isSubtask:true},{areaId:'personal',archived:true}];
+ const original=structuredClone(tasks), counts=pendingAreaCounts(tasks);
+ assert.deepEqual([...counts],[['work',{main:1,subtasks:1}],['learn',{main:1,subtasks:0}],['',{main:1,subtasks:1}]]);
+ assert.deepEqual(tasks,original);
+ assert.equal(taskCountLabel(counts.get('personal')),'(0-0)');
+ assert.equal(taskCountLabel(countTasksByLevel(tasks.filter(row=>row.archived))),'(1-1)');
 });
 
 test('Monday midnight starts a new completion week in the local timezone, including year boundaries',()=>zone('Asia/Kolkata',()=>{

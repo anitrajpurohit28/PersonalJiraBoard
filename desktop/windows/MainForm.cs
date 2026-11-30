@@ -13,6 +13,12 @@ namespace PersonalTaskBoard.Windows;
 /// </summary>
 internal sealed class MainForm : Form
 {
+    private const int WmGetIcon = 0x007F;
+    private const int WmSetIcon = 0x0080;
+    private const int IconSmall = 0;
+    private const int IconBig = 1;
+    private const int IconSmall2 = 2;
+
     private readonly int DesktopBoardPort;
     private readonly Uri BoardUri;
     private readonly Uri BoardHealthUri;
@@ -59,12 +65,6 @@ internal sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         // Set current embedded artwork before the first native window is shown.
         // ExtractAssociatedIcon can return an older Explorer-cached icon.
-        HandleCreated += (_, _) =>
-        {
-            ApplyWindowIcons();
-            try { TaskbarIdentity.Apply(Handle, Text); }
-            catch (Exception error) { WriteLog($"[windows] Taskbar icon registration failed: {error.Message}"); }
-        };
         DpiChanged += (_, _) => ApplyWindowIcons();
         var initialIconTheme = "light";
         try {
@@ -190,9 +190,37 @@ internal sealed class MainForm : Form
     {
         if (!IsHandleCreated || iconTheme is null || !themeIcons.TryGetValue(iconTheme, out var large) || !smallThemeIcons.TryGetValue(iconTheme, out var small)) return;
         // Explicitly set both native icon slots. Keep the HICONs alive in the
-        // dictionaries until the form is destroyed, including across theme changes.
-        SendMessage(Handle, 0x0080, new IntPtr(1), large.Handle); // WM_SETICON / ICON_BIG
-        SendMessage(Handle, 0x0080, IntPtr.Zero, small.Handle); // WM_SETICON / ICON_SMALL
+        // dictionaries while the window uses them, including across theme changes.
+        SendMessage(Handle, WmSetIcon, IconBig, large.Handle);
+        SendMessage(Handle, WmSetIcon, IconSmall, small.Handle);
+    }
+
+    protected override void CreateHandle()
+    {
+        base.CreateHandle();
+        // Form.CreateHandle updates the Win32 icons after raising HandleCreated.
+        ApplyWindowIcons();
+        try { TaskbarIdentity.Apply(Handle, Text, WriteLog); }
+        catch (Exception error) { WriteLog($"[windows] Taskbar icon registration failed: {error.Message}"); }
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == WmGetIcon && !closing && iconTheme is string theme)
+        {
+            var size = message.WParam.ToInt32();
+            if (size == IconBig && themeIcons.TryGetValue(theme, out var large))
+            {
+                message.Result = large.Handle;
+                return;
+            }
+            if ((size is IconSmall or IconSmall2) && smallThemeIcons.TryGetValue(theme, out var small))
+            {
+                message.Result = small.Handle;
+                return;
+            }
+        }
+        base.WndProc(ref message);
     }
 
     protected override void DestroyHandle()
@@ -426,8 +454,8 @@ internal sealed class MainForm : Form
         foreach (var player in taskSounds.Values) { player.Stop(); player.Dispose(); }
         taskSounds.Clear();
         if (IsHandleCreated) {
-            SendMessage(Handle, 0x0080, new IntPtr(1), IntPtr.Zero);
-            SendMessage(Handle, 0x0080, IntPtr.Zero, IntPtr.Zero);
+            SendMessage(Handle, WmSetIcon, IconBig, IntPtr.Zero);
+            SendMessage(Handle, WmSetIcon, IconSmall, IntPtr.Zero);
         }
         Icon = null;
         foreach (var icon in themeIcons.Values) icon.Dispose();

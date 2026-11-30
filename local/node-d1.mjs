@@ -16,8 +16,13 @@ export function databasePath(directory) {
 }
 export function openNodeD1(file) {
   mkdirSync(path.dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000');
+  const db = new DatabaseSync(file, { timeout: 5000 });
+  try {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON');
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   function statement(sql, values = []) {
     function execute() {
       const prepared = db.prepare(sql);

@@ -653,6 +653,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             environment["PATH"] ?? ""
         ].joined(separator: ":")
         environment["PERSONAL_TASK_BOARD_DATA_DIR"] = taskDataDirectory.path
+        environment["PJB_NODE_DATABASE"] = "1"
         environment["PORT"] = String(desktopBoardPort)
         environment["PJB_UPDATE_TARGET"] = Bundle.main.bundleURL.path
         environment["PJB_NATIVE_PID"] = String(ProcessInfo.processInfo.processIdentifier)
