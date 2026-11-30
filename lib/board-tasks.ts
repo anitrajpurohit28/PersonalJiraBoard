@@ -1,7 +1,8 @@
 import type { Task } from "./task-types";
 
+
 export type TaskGroup = { key: string; parent: Task | null; children: Task[]; matches: Task[] };
-export type BoardFilters = { view: "active" | "done" | "reminders" | "overdue"; source: string; priority: string; state: string; query: string; tagIds?: readonly string[]; areaId?: string | null };
+export type BoardFilters = { view: "active" | "done" | "today" | "reminders" | "overdue"; source: string; priority: string; state: string; query: string; tagIds?: readonly string[]; areaId?: string | null };
 type SearchTerm = { field: string; value: string; exclude: boolean; phrase: boolean };
 const normalize = (value: unknown) => String(value ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
 const compact = (value: string) => value.replace(/[^\p{L}\p{N}]/gu, "");
@@ -29,9 +30,24 @@ function termMatches(task: Task, term: SearchTerm, today: string) {
     default: return contains(searchable(task), { ...term, value: term.field ? `${term.field}:${term.value}` : term.value });
   }
 }
-function localDay() { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
+export function localDay(date = new Date()) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
 export function isTaskOverdue(task: Pick<Task, "dueDate" | "archived">, today = localDay()): boolean {
   return Boolean(!task.archived && task.dueDate && task.dueDate < today);
+}
+const todayReasons = ["Reminder fired", "Overdue", "Due today", "Planned for today", ""] as const;
+const reminderFired = (task: Task) => Boolean(!task.archived && task.notifyAt && task.notifyFired);
+function todayRank(task: Task, today: string) {
+  if (reminderFired(task)) return 0;
+  if (isTaskOverdue(task, today)) return 1;
+  if (!task.archived && task.dueDate === today) return 2;
+  return !task.archived && task.scheduledFor === today ? 3 : 4;
+}
+export function taskTodayReason(task: Task, today: string) {
+  return todayReasons[todayRank(task, today)];
+}
+export function sortTodayGroups(groups: TaskGroup[], sort: string, today: string): TaskGroup[] {
+  const rank = (group: TaskGroup) => Math.min(...group.matches.map((task) => todayRank(task, today)));
+  return sortTaskGroups(groups, sort, today).sort((a, b) => rank(a) - rank(b));
 }
 export function matchesTaskSearch(tasks: Task[], query: string, today = localDay()) {
   return parseTaskSearch(query).every((term) => term.exclude ? !tasks.some((task) => termMatches(task, term, today)) : tasks.some((task) => termMatches(task, term, today)));
@@ -58,8 +74,15 @@ export function filterTaskGroups(groups: TaskGroup[], filters: BoardFilters, tod
     if (filters.areaId !== undefined && (owner?.areaId || null) !== (filters.areaId || null)) return [];
     const members = [...(group.parent ? [group.parent] : []), ...group.children];
     // A completed child stays with its parent, until that parent is completed.
-    if (filters.view !== "reminders" && filters.view !== "overdue" && group.parent && group.parent.archived !== (filters.view === "done")) return [];
-    const matches = members.filter((task) => (filters.view === "overdue" ? isTaskOverdue(task, today) : filters.view === "reminders" ? Boolean(!task.archived && task.notifyAt) : group.parent || task.archived === (filters.view === "done")) && (filters.source === "all" || task.source === filters.source) && (filters.priority === "all" || (filters.priority === "high" ? task.priority <= 2 : task.priority === Number(filters.priority))) && (filters.state === "all" || task.state === filters.state) && selectedTags.every((id) => task.tags?.some((tag) => tag.id === id)));
+    const statusView = filters.view === "active" || filters.view === "done";
+    if (statusView && group.parent && group.parent.archived !== (filters.view === "done")) return [];
+    const matchesView = (task: Task) => {
+      if (filters.view === "today") return Boolean(taskTodayReason(task, today));
+      if (filters.view === "overdue") return isTaskOverdue(task, today);
+      if (filters.view === "reminders") return !task.archived && Boolean(task.notifyAt);
+      return Boolean(group.parent) || task.archived === (filters.view === "done");
+    };
+    const matches = members.filter((task) => matchesView(task) && (filters.source === "all" || task.source === filters.source) && (filters.priority === "all" || (filters.priority === "high" ? task.priority <= 2 : task.priority === Number(filters.priority))) && (filters.state === "all" || task.state === filters.state) && selectedTags.every((id) => task.tags?.some((tag) => tag.id === id)));
     return matches.length && matchesTaskSearch(members, filters.query, today) ? [{ ...group, matches }] : [];
   });
 }
@@ -101,8 +124,8 @@ function compareManualOrder(a: Pick<Task, "manualOrder">, b: Pick<Task, "manualO
 // Fired reminders override every sort. Otherwise Priority is High → Medium → Low. Days keeps
 // overdue tasks and fired reminders first; due dates are local calendar days.
 export function sortTaskGroups(groups: TaskGroup[], sort: string, today = localDay()): TaskGroup[] {
-  const needsAttention = (task: Task) => Boolean(!task.archived && task.notifyAt && task.notifyFired) || isTaskOverdue(task, today);
-  const groupHasReminder = (group: TaskGroup) => [group.parent, ...group.children].some(task => task && !task.archived && task.notifyAt && task.notifyFired);
+  const needsAttention = (task: Task) => reminderFired(task) || isTaskOverdue(task, today);
+  const groupHasReminder = (group: TaskGroup) => Boolean(group.parent && reminderFired(group.parent)) || group.children.some(reminderFired);
   const groupNeedsAttention = (group: TaskGroup) => Boolean((group.parent && needsAttention(group.parent)) || group.children.some(needsAttention));
   return groups.map((group) => ({ ...group, children: orderSubtasks(group.children) })).sort((a, b) => {
     const left = a.parent || a.matches[0] || a.children[0], right = b.parent || b.matches[0] || b.children[0];

@@ -7,6 +7,7 @@ import { findAreaField, readAreaCatalog, issueAreaGroups } from "../lib/jira-are
 import { areaCacheStatements } from "../lib/jira-area-cache.ts";
 import { personalAreaSchema } from "../lib/task-areas.ts";
 import { jiraFixture, issue } from "./jira-fixture.mjs";
+import { BOARD_UNDO_MS } from "../lib/board-undo.mjs";
 
 const fieldId = "customfield_123";
 const work = { id: "local-work", name: "Work" }, learn = { id: "local-learn", name: "Learn" };
@@ -27,6 +28,23 @@ async function drain(workspace, client) {
 }
 const selected = (workspace, key) => workspace.viewIssue(key)?.fields[fieldId]?.id || null;
 const remote = (fixture, key) => fixture.issues.get(key)?.fields[fieldId]?.id || null;
+
+test("Undo of a Jira Area move cancels the entire parent group before sync", async () => {
+  const { fixture, client, workspace } = await setup({}, addChild);
+  await workspace.initializeAreas(seed()); await drain(workspace, client);
+  const now = Date.now(); workspace.now = () => new Date(now).toISOString();
+  const undo = { id: randomUUID(), expiresAt: now + BOARD_UNDO_MS };
+  assert.deepEqual((await workspace.assignArea({ keys: ["KAN-3"], optionId: "203", undo })).undo, undo);
+  assert.equal(selected(workspace, "KAN-1"), "203");
+  assert.equal(selected(workspace, "KAN-3"), "203");
+  await workspace.synchronize(client);
+  assert.equal(remote(fixture, "KAN-1"), "201");
+  assert.equal(remote(fixture, "KAN-3"), "201");
+  await workspace.undoBoardAction({ undo });
+  assert.equal(selected(workspace, "KAN-1"), "201");
+  assert.equal(selected(workspace, "KAN-3"), "201");
+  assert.equal(workspace.queueSummary().pending, 0);
+});
 
 test("Area discovery prefers this project's single-select field and rejects ambiguous or malformed catalogs", () => {
   const make = (id, project, type = "option") => ({ id, name: "Area", schema: { type, custom: "jira:select" }, ...(project ? { scope: { project: { id: project } } } : {}) });

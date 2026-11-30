@@ -9,9 +9,9 @@ import { JiraTaskLink, WebJiraLink } from "./JiraTaskLink";
 
 type Comment = { id: string; body: unknown; author?: { accountId?: string; displayName?: string }; created?: string; pending?: boolean };
 type Link = { id: string; type?: { id: string; inward: string; outward: string }; inwardIssue?: { key: string; fields?: { summary?: string } }; outwardIssue?: { key: string; fields?: { summary?: string } }; pending?: boolean };
-type Activity = { comments: Comment[]; links: Link[]; linkTypes: Array<{ id: string; inward: string; outward: string }>; accountId: string; offline?: boolean; cached?: boolean; attachmentSettings?: { enabled?: boolean } };
+type Activity = { comments: Comment[]; links: Link[]; linkTypes: Array<{ id: string; inward: string; outward: string }>; accountId: string; cached?: boolean; attachmentSettings?: { enabled?: boolean } };
 
-export function JiraActivity({ task, tasks, onChanged, onOpenTask, afterComments, footer }: { task: Task; tasks: Task[]; onChanged: () => Promise<void>; onOpenTask: (id: number) => void; afterComments: ReactNode; footer: ReactNode }) {
+export function JiraActivity({ task, tasks, revision, onChanged, onOpenTask, afterComments, footer }: { task: Task; tasks: Task[]; revision?: number; onChanged: () => Promise<void>; onOpenTask: (id: number) => void; afterComments: ReactNode; footer: ReactNode }) {
   const [data, setData] = useState<Activity | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,16 +23,22 @@ export function JiraActivity({ task, tasks, onChanged, onOpenTask, afterComments
   const operationId = useRef(crypto.randomUUID());
   const saving = useRef(false);
   const commentHelpId = useId();
-  const load = useCallback(async (refresh = false) => {
-    const next = await requestJson(`/api/tasks/${task.id}/details${refresh ? "?refresh=1" : ""}`) as Activity;
-    setData(next);
-  }, [task.id]);
+  const fetchedUncached = useRef(false);
+  const load = useCallback((refresh = false): Promise<Activity> =>
+    requestJson(`/api/tasks/${task.id}/details${refresh ? "?refresh=1" : ""}`), [task.id]);
   useEffect(() => {
     let cancelled = false;
-    void requestJson(`/api/tasks/${task.id}/details`).then((next) => { if (!cancelled) { setData(next); void load(true).catch(() => {}); } }).catch((error) => { if (!cancelled) setError(error.message); });
-    const timer = window.setInterval(() => { void load(true).catch(() => {}); }, 15000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [load, task.id]);
+    void load().then(async (next) => {
+      if (cancelled) return;
+      setData(next);
+      if (!next.cached && !fetchedUncached.current) {
+        fetchedUncached.current = true;
+        const fresh = await load(true);
+        if (!cancelled) setData(fresh);
+      }
+    }).catch((error) => { if (!cancelled) setError(error.message); });
+    return () => { cancelled = true; };
+  }, [load, revision]);
 
   async function mutate(action: string, payload: Record<string, unknown>) {
     if (saving.current) return false;
@@ -40,7 +46,7 @@ export function JiraActivity({ task, tasks, onChanged, onOpenTask, afterComments
     setBusy(true); setError("");
     try {
       await requestJson(`/api/tasks/${task.id}/activity`, { method: "POST", body: JSON.stringify({ action, ...payload }) });
-      await load(); await onChanged(); return true;
+      setData(await load()); await onChanged(); return true;
     } catch (error) { setError(error instanceof Error ? error.message : "Unable to save this change."); return false; }
     finally { saving.current = false; setBusy(false); }
   }
@@ -54,7 +60,6 @@ export function JiraActivity({ task, tasks, onChanged, onOpenTask, afterComments
   if (!data) return <><section className="activity-section" aria-label="Comments"><h3>Comments</h3><p role={error ? "alert" : "status"}>{error || "Loading cached activity…"}</p></section>{afterComments}{footer}</>;
   return <><section className="activity-section" aria-label="Comments">
     {error ? <p className="notice error" role="alert">{error}</p> : null}
-    {data.offline ? <p className="offline-note">Offline. Changes are saved on this device until Jira is available.</p> : null}
     <h3>Comments</h3>
     {!data.cached ? <p className="muted">Existing Jira comments have not been cached yet.</p> : null}
     {data.comments.map((entry) => <article className="comment-entry" key={entry.id}>

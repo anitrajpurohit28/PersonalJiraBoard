@@ -3,12 +3,14 @@ import { randomUUID, createHash } from "node:crypto";
 import { readAreaCatalog, areaNameKey, areaOptionId, issueAreaGroups } from "../lib/jira-areas.mjs";
 import { configurationId } from "../config/settings.mjs";
 import { workspaceStore } from "./jira-store.mjs";
+import { boardUndoExpired, readBoardUndo } from "../lib/board-undo.mjs";
 import { adfText, inheritedPriority, comparableField, jiraError, MAX_ATTACHMENT_BYTES, personalFields, validLocalKey, validTaskKey, toAdf } from "../lib/jira-fields.mjs";
 
 const copy = (value) => structuredClone(value);
 const uuid = (value) => typeof value === "string" && /^[a-f0-9-]{36}$/i.test(value);
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const retryable = (error) => error.retryable || error.status >= 500 || error.status === 429;
+const changesWorkflow = (payload) => Boolean(payload.targetStatusId || payload.targetColumnId || payload.action);
 const freshState = () => ({ version: 1, configId: configurationId, revision: 1, tagCatalog: emptyTagCatalog(), tagsMigrated: false, areasMigrated: false, areaMessage: "", profile: null, issues: {}, createContexts: {}, editContexts: {}, details: {}, queue: [], aliases: {}, itemAliases: {}, deletedKeys: [], recentCreates: {}, requests: {}, lastSyncedAt: null });
 const workflowStatuses = (profile) => {
   const board = profile?.metadata.columns?.flatMap((column) => column.statuses) || [];
@@ -50,6 +52,21 @@ export class JiraWorkspace {
   get profile() { return this.state.profile; }
   get available() { return Boolean(this.profile && Object.keys(this.state.createContexts).length); }
   pending(key) { const resolved = this.resolve(key); return this.state.queue.filter((op) => this.resolve(op.key) === resolved); }
+  nextSyncAt() {
+    let next = Infinity;
+    const seen = new Set();
+    const queued = new Set(this.state.queue.map((op) => op.id));
+    for (const op of this.state.queue) {
+      const key = this.resolve(op.key);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (op.status !== "pending" || (op.type !== "create" && validLocalKey(key)) || queued.has(op.payload.parentOperationId)) continue;
+      const dependency = op.payload.fields?.parent || op.payload.targetKey;
+      if (dependency && validLocalKey(this.resolve(dependency))) continue;
+      next = Math.min(next, op.undo?.expiresAt ?? 0);
+    }
+    return next;
+  }
   queueSummary() {
     const entries = this.state.queue.map((op) => ({ id: op.id, key: this.resolve(op.key), type: op.type, label: operationLabels[op.type], title: this.viewIssue(op.key)?.fields.summary || op.payload?.fields?.summary || op.key, status: op.status, error: op.error || "", conflicts: op.conflicts || [], createdAt: op.createdAt }));
     return { pending: entries.length, attention: entries.filter((entry) => ["failed", "conflict", "uncertain"].includes(entry.status)).length, entries, lastSyncedAt: this.state.lastSyncedAt, revision: this.state.revision };
@@ -121,14 +138,14 @@ export class JiraWorkspace {
     const catalog = readAreaCatalog(this.profile?.metadata.areaCatalog);
     return { ...catalog, message: this.state.areaMessage || catalog.message };
   }
-  queueArea(key, optionId, parentOperationId) {
+  queueArea(key, optionId, parentOperationId, undo) {
     const catalog = this.areaCatalogView(), issue = this.viewIssue(key);
     if (!catalog.ready) throw jiraError(catalog.message || "The Jira Area field is not ready.");
     if (!issue || issue.syncDeleted) throw jiraError("Task not found in the cached Jira board.", 404);
     const option = optionId === null ? null : catalog.options.find((option) => option.id === optionId && !option.disabled);
     if (optionId !== null && !option) throw jiraError("Choose an available Area from Jira.");
     if (areaOptionId(issue.fields[catalog.fieldId]) === optionId) return this.pending(key).filter((op) => op.type === "area").at(-1)?.id;
-    const op = this.makeOperation("area", this.resolve(key), { fieldId: catalog.fieldId, optionId, optionName: option?.name || "Unassigned", ...(parentOperationId ? { parentOperationId } : {}) }, { base: copy(issue.fields) });
+    const op = this.makeOperation("area", this.resolve(key), { fieldId: catalog.fieldId, optionId, optionName: option?.name || "Unassigned", ...(parentOperationId ? { parentOperationId } : {}) }, { base: copy(issue.fields), ...(undo ? { undo } : {}) });
     this.state.queue.push(op); return op.id;
   }
   async initializeAreas(payload) {
@@ -161,13 +178,15 @@ export class JiraWorkspace {
     if (!Array.isArray(payload.keys) || !payload.keys.length || payload.keys.some((key) => !validTaskKey(key))) throw jiraError("Select valid tasks to move.");
     const selected = new Set(payload.keys.map((key) => this.resolve(key)));
     const snapshot = this.snapshot();
+    const undo = readBoardUndo(payload.undo, Date.parse(this.now()));
     if ([...selected].some((key) => !snapshot.issues.some((issue) => issue.key === key && !issue.syncDeleted))) throw jiraError("A selected task is no longer available. Refresh the board.", 409);
     await this.transaction(() => {
       for (const group of issueAreaGroups(snapshot.issues).filter((group) => group.issues.some((issue) => selected.has(issue.key)))) {
-        const dependency = this.queueArea(group.root.key, payload.optionId ?? null);
-        for (const child of group.issues) if (child.key !== group.root.key) this.queueArea(child.key, payload.optionId ?? null, dependency);
+        const dependency = this.queueArea(group.root.key, payload.optionId ?? null, undefined, undo);
+        for (const child of group.issues) if (child.key !== group.root.key) this.queueArea(child.key, payload.optionId ?? null, dependency, undo);
       }
     });
+    return undo && this.state.queue.some((op) => op.undo?.id === undo.id) ? { undo } : {};
   }
   async reconcileAreas() {
     const catalog = this.areaCatalogView();
@@ -299,6 +318,12 @@ export class JiraWorkspace {
     const context = await client.createContext(projectId, typeId);
     this.state.createContexts[`${projectId}:${context.issueType.id}`] = context; await this.save(); return copy(context);
   }
+  needsEditContext(key) {
+    const resolved = this.resolve(key);
+    const issue = this.state.issues[resolved], cached = this.state.editContexts[resolved];
+    return Boolean(issue && !this.pending(resolved).length &&
+      (cached?.issue.fields.status?.id !== issue.fields.status?.id || cached?.workflowSignature !== workflowSignature(this.profile)));
+  }
   async editContext(key, client = null) {
     const resolved = this.resolve(key);
     if (client && !validLocalKey(resolved) && !this.pending(resolved).length) {
@@ -358,15 +383,17 @@ export class JiraWorkspace {
     // Some Jira boards expose Labels only after creation. Validate and cache the
     // selection now, then apply it through the existing durable label queue.
     const metadata = acceptsLabels ? context.fields : [...context.fields, { fieldId: "labels", name: "Labels", required: false, hasDefaultValue: false, schema: { type: "array", items: "string" }, allowedValues: [] }];
-    const { input, fields } = personalFields(metadata, fieldsInput, this.profile.identity.accountId, { creating: true, subtask: context.issueType.subtask, parentPriority: parent?.fields.priority, parentLabels: parent?.fields.labels || [] });
+    const { input, fields } = personalFields(metadata, fieldsInput, this.profile.identity.accountId, { creating: true, useJiraDefaults: payload.useJiraDefaults === true && !context.issueType.subtask, subtask: context.issueType.subtask, parentPriority: parent?.fields.priority, parentLabels: parent?.fields.labels || [] });
     if (!acceptsLabels) delete input.labels;
     if (fields.parent) {
       const parent = this.viewIssue(fields.parent.key);
       if (!parent || parent.fields.project?.id !== context.project.id || parent.fields.issuetype?.subtask) throw jiraError("Choose a parent task in this project.");
     }
     const status = this.profile.metadata.columns[0]?.statuses[0] || this.profile.metadata.statuses.find((status) => status.category !== "done");
-    const draft = { id: key, key, fields: { ...fields, project: context.project, issuetype: context.issueType, assignee: this.profile.identity, reporter: this.profile.identity, priority: this.profile.metadata.priorities.find((priority) => priority.id === fields.priority?.id) || { name: "Medium" }, status: { id: status?.id, name: status?.name || "To Do", statusCategory: { key: status?.category || "new" } }, created: this.now(), updated: this.now(), subtasks: [], attachment: [], issuelinks: [] } };
-    return this.makeOperation("create", key, { requestId: payload.requestId, projectId: context.project.id, issueTypeId: context.issueType.id, fields: input }, { id: payload.requestId, draft });
+    const defaultPriority = payload.useJiraDefaults === true ? context.fields.find((field) => field.fieldId === "priority" && field.hasDefaultValue)?.defaultValue : null;
+    const priorityId = fields.priority?.id ?? defaultPriority?.id ?? defaultPriority;
+    const draft = { id: key, key, fields: { ...fields, project: context.project, issuetype: context.issueType, assignee: this.profile.identity, reporter: this.profile.identity, priority: this.profile.metadata.priorities.find((priority) => String(priority.id) === String(priorityId)) || { name: "Medium" }, status: { id: status?.id, name: status?.name || "To Do", statusCategory: { key: status?.category || "new" } }, created: this.now(), updated: this.now(), subtasks: [], attachment: [], issuelinks: [] } };
+    return this.makeOperation("create", key, { requestId: payload.requestId, projectId: context.project.id, issueTypeId: context.issueType.id, fields: input, ...(payload.useJiraDefaults === true ? { useJiraDefaults: true } : {}) }, { id: payload.requestId, draft });
   }
   async create(payload, client) {
     const key = `local:${payload.requestId}`;
@@ -404,11 +431,14 @@ export class JiraWorkspace {
     if (!current || current.syncDeleted) throw jiraError("Task not found.", 404);
     const context = await this.editContext(key, null);
     const { input, fields } = personalFields(context.fields, payload.fields || {}, this.profile.identity.accountId);
-    this.statusFor(payload, current.fields.status);
-    const next = { ...payload, fields: input };
+    const status = this.statusFor(payload, current.fields.status);
+    const { undo: undoRequest, ...fieldsAndTransition } = payload;
+    const undo = status?.id !== current.fields.status?.id ? readBoardUndo(undoRequest, Date.parse(this.now())) : undefined;
+    const next = { ...fieldsAndTransition, fields: input };
     const base = payload.baseFields && typeof payload.baseFields === "object" ? payload.baseFields : current.fields;
-    await this.transaction(() => this.state.queue.push(this.makeOperation("update", key, next, { base: copy(base), prepared: fields })));
-    return { key: this.resolve(key), issue: this.viewIssue(key), pending: true };
+    const operation = this.makeOperation("update", key, next, { base: copy(base), prepared: fields, ...(undo ? { undo, keepEdits: Object.keys(payload.fields || {}).length > 0 } : {}) });
+    await this.transaction(() => this.state.queue.push(operation));
+    return { key: this.resolve(key), issue: this.viewIssue(key), pending: true, ...(undo ? { undo } : {}) };
   }
   async remove(key) {
     const issue = this.viewIssue(key);
@@ -521,6 +551,31 @@ export class JiraWorkspace {
       if (stored) { stored.cachedBlob = blobKey; stored.availableOffline = true; await this.save(); }
     }
     return { filename: file.filename, mimeType: file.mimeType, data: data.toString("base64") };
+  }
+  async undoBoardAction(payload) {
+    const undo = readBoardUndo(payload.undo, Date.parse(this.now()));
+    if (!undo) throw boardUndoExpired();
+    const queue = this.state.queue;
+    const operations = queue.filter((op) => op.undo?.id === undo.id);
+    // The board may retry after the helper saved the cancellation but before the local cache updated.
+    if (!operations.length) return;
+    for (const op of operations) {
+      if (op.status !== "pending" || op.undo.expiresAt !== undo.expiresAt) throw boardUndoExpired();
+      const newerMove = queue.slice(queue.indexOf(op) + 1).some((entry) =>
+        entry.undo?.id !== undo.id && this.resolve(entry.key) === this.resolve(op.key)
+        && (entry.type === "delete" || (op.type === "area" ? entry.type === "area" : entry.type === "update" && changesWorkflow(entry.payload))));
+      if (newerMove) throw jiraError("This task changed again. Its newer move was kept.", 409);
+    }
+    await this.transaction(() => {
+      this.state.queue = queue.filter((op) => {
+        if (op.undo?.id !== undo.id) return true;
+        if (op.type !== "update" || !op.keepEdits) return false;
+        for (const key of ["action", "targetStatusId", "targetColumnId", "transitionFields"]) delete op.payload[key];
+        delete op.undo;
+        delete op.keepEdits;
+        return true;
+      });
+    });
   }
   async discard(id, confirmed) {
     if (!confirmed) throw jiraError("Confirm discarding these local changes first.");
@@ -642,11 +697,13 @@ export class JiraWorkspace {
       return { attachmentRemoval: this.itemId(payload.attachmentId), details: await client.details(key).catch(() => null) };
     }
   }
-  async synchronize(client) {
+  async synchronize(client, { refresh = true } = {}) {
     await this.load(); await client.verify();
-    if (client.areaFieldId && Date.now() - (client.areaCatalogFetchedAt || 0) > 30000) await client.refreshAreaCatalog();
-    const catalog = await client.readTagCatalog();
-    await this.run(async () => { this.state.tagCatalog = catalog; await this.save(); });
+    if (refresh) {
+      if (client.areaFieldId && Date.now() - (client.areaCatalogFetchedAt || 0) > 30000) await client.refreshAreaCatalog();
+      const catalog = await client.readTagCatalog();
+      await this.run(async () => { this.state.tagCatalog = catalog; await this.save(); });
+    }
     const blocked = new Set();
     const batch = [...this.state.queue];
     let attempted = 0;
@@ -656,7 +713,7 @@ export class JiraWorkspace {
         const current = this.state.queue.find((entry) => entry.id === candidate.id);
         if (!current) return null;
         const key = this.resolve(current.key);
-        if (["conflict", "failed"].includes(current.status) || blocked.has(key)) { blocked.add(key); return null; }
+        if (["conflict", "failed"].includes(current.status) || blocked.has(key) || (current.undo && current.undo.expiresAt > Date.parse(this.now()))) { blocked.add(key); return null; }
         current.wasUncertain = current.status === "uncertain";
         current.status = "sending"; await this.save(); return copy(current);
       });
@@ -694,6 +751,10 @@ export class JiraWorkspace {
         if (retryable(error)) throw error;
       }
     }
+    if (!refresh) {
+      if (attempted > 0) await this.run(async () => { this.state.lastSyncedAt = this.now(); await this.save(); });
+      return this.snapshot();
+    }
     const snapshot = await client.snapshot();
     await this.run(async () => {
       const found = new Set(snapshot.issues.map((issue) => issue.key));
@@ -711,7 +772,7 @@ export class JiraWorkspace {
     this.warmCursor = (start + warmIssues.length) % (count || 1);
     for (const issue of warmIssues) {
       if (!this.state.editContexts[issue.key]) {
-        try { const context = await client.editContext(issue.key); await this.run(async () => { this.state.editContexts[issue.key] = context; await this.save(); }); }
+        try { const context = await client.editContext(issue.key); await this.run(async () => { this.state.editContexts[issue.key] = { ...context, workflowSignature: workflowSignature(this.profile) }; await this.save(); }); }
         catch (error) { if (retryable(error)) throw error; }
       }
       if (!this.state.details[issue.key]) {

@@ -35,16 +35,16 @@ export function createJiraHelperServer(broker = new JiraConnection(), updater = 
       const pathname = new URL(request.url, "http://localhost").pathname;
       let result;
       if (request.method === "GET" && pathname === "/api/jira/app-update-status") result = { ...broker.publicStatus(), ...updater.status() };
-      else if (request.method === "POST" && ["/api/jira/app-update-check", "/api/jira/app-update-prepare"].includes(pathname)) {
+      else if (request.method === "POST" && ["/api/jira/app-update-check", "/api/jira/app-update-prepare", "/api/jira/app-update-forget"].includes(pathname)) {
         if (origin && ![localSettings.desktopPort, localSettings.browserPort].includes(Number(new URL(origin).port))) throw Object.assign(new Error("Updates must come from this board."), { status: 403 });
         const payload = await readJson(request);
-        result = { ...broker.publicStatus(), ...(pathname.endsWith("check") ? await updater.check() : await updater.prepare(payload.version)) };
+        result = { ...broker.publicStatus(), ...(pathname.endsWith("check") ? await updater.check(payload) : pathname.endsWith("forget") ? await updater.forget() : await updater.prepare(payload.version)) };
       }
       else if (request.method === "GET" && pathname === "/api/jira/status") result = await broker.status();
       else if (request.method === "POST" && pathname === "/api/jira/disconnect") result = broker.disconnect();
       else if (request.method === "POST" && pathname.startsWith("/api/jira/")) {
         const action = pathname.slice("/api/jira/".length);
-        if (!["areas-init", "areas-assign", "tags-init", "tags-upsert", "tags-delete", "tags-assign", "connect", "issues", "create-meta", "edit-meta", "create", "update", "delete", "bulk", "details", "comment-add", "comment-edit", "comment-delete", "attachment-add", "attachment-delete", "attachment-content", "link-add", "link-delete", "queue", "queue-retry", "queue-discard"].includes(action)) throw Object.assign(new Error("Not found."), { status: 404 });
+        if (!["areas-init", "areas-assign", "tags-init", "tags-upsert", "tags-delete", "tags-assign", "connect", "issues", "create-meta", "edit-meta", "create", "update", "undo-board-action", "delete", "bulk", "details", "comment-add", "comment-edit", "comment-delete", "attachment-add", "attachment-delete", "attachment-content", "link-add", "link-delete", "queue", "queue-retry", "queue-discard"].includes(action)) throw Object.assign(new Error("Not found."), { status: 404 });
         const payload = request.headers["content-length"] === "0" || (!request.headers["content-length"] && !request.headers["transfer-encoding"]) ? {} : await readJson(request);
         result = action === "connect" ? await broker.connect(payload) : await broker.command(action, payload);
       } else { response.writeHead(404); result = { error: "Not found." }; }
@@ -59,11 +59,9 @@ export function createJiraHelperServer(broker = new JiraConnection(), updater = 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const broker = new JiraConnection();
   const server = createJiraHelperServer(broker);
-  const timer = setInterval(() => { void broker.tick().catch(() => {}); }, 15000);
-  timer.unref();
   server.on("error", (error) => { console.error(`Jira helper: ${error.message}`); process.exitCode = 1; });
   server.listen(localSettings.helperPort, localSettings.helperHost, () => console.log(`Direct Jira API connection ready on ${localSettings.helperPort}.`));
-  function shutdown() { clearInterval(timer); broker.disconnect(); server.closeAllConnections(); server.close(() => process.exit(0)); }
+  function shutdown() { broker.disconnect(); server.closeAllConnections(); server.close(() => process.exit(0)); }
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }

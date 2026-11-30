@@ -3,6 +3,7 @@ import { personalTagSchema, tagOrderMigration } from "../lib/task-tags";
 import { personalAreaSchema } from "../lib/task-areas";
 import { clearCompletedReminders } from "../lib/task-reminders";
 import { jiraDateMigrations } from "../lib/jira-fields.mjs";
+import { boardUndoSchema } from "./board-undo";
 
 export type WorkflowStatus = "now" | "waiting" | "later" | "confirmation" | "done";
 export type TaskPriority = 1 | 2 | 3 | 4;
@@ -27,6 +28,7 @@ export async function ensureTaskSchema() {
     d1.prepare("CREATE INDEX IF NOT EXISTS tasks_active_priority_idx ON tasks (archived, status, priority)"),
     d1.prepare("CREATE INDEX IF NOT EXISTS task_updates_task_date_idx ON task_updates (task_id, created_at)"),
     d1.prepare("CREATE TABLE IF NOT EXISTS task_migrations (name TEXT PRIMARY KEY)"),
+    d1.prepare(boardUndoSchema),
     d1.prepare("CREATE TABLE IF NOT EXISTS jira_task_aliases (local_key TEXT PRIMARY KEY, jira_key TEXT NOT NULL)"),
     d1.prepare("CREATE TABLE IF NOT EXISTS jira_deleted_tasks (jira_key TEXT PRIMARY KEY)"),
     ...personalTagSchema.map((sql) => d1.prepare(sql)),
@@ -48,7 +50,7 @@ export async function ensureTaskSchema() {
   }
   const result = await d1.prepare("PRAGMA table_info(tasks)").all<{ name: string }>();
   const columns = new Set((result.results ?? []).map((column) => column.name));
-  for (const name of ["description_format", "jira_status_category", "jira_status_id", "jira_description", "jira_priority_id", "jira_assignee_id", "jira_project_id", "jira_project_key", "jira_issue_type_id", "jira_issue_type", "jira_parent_key", "jira_due_date", "jira_labels", "jira_pending_until", "jira_sync_status", "jira_sync_error", "jira_sync_revision", "jira_is_subtask", "jira_comments"]) {
+  for (const name of ["description_format", "jira_status_category", "jira_status_id", "jira_description", "jira_priority_id", "jira_assignee_id", "jira_project_id", "jira_project_key", "jira_issue_type_id", "jira_issue_type", "jira_parent_key", "jira_due_date", "jira_labels", "jira_pending_until", "jira_sync_status", "jira_sync_error", "jira_sync_revision", "jira_is_subtask", "jira_comments", "scheduled_for"]) {
     if (!columns.has(name)) {
       try { await d1.prepare(`ALTER TABLE tasks ADD COLUMN ${name} ${["jira_sync_revision", "jira_is_subtask"].includes(name) ? "INTEGER NOT NULL DEFAULT 0" : "TEXT"}`).run(); }
       catch (error) { if (!String(error).includes("duplicate column")) throw error; }

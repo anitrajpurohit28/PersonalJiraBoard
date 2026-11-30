@@ -32,22 +32,74 @@ test('release manifests require all four platforms and pin downloads to the conf
   const good = manifest(); assert.deepEqual(validateManifest(good,repository,'v1.0.9'),good);
   for (const change of [m => m.schema=2,m => m.version='9.9.9',m => m.commit='bad',m => delete m.platforms['win32-arm64'],m => m.platforms['darwin-arm64'].url='https://evil.example/app.zip',m => m.platforms['darwin-arm64'].size=-1,m => m.platforms['darwin-arm64'].sha256='bad',m => m.platforms['darwin-arm64'].name='../payload.zip']) { const bad = structuredClone(good);change(bad);assert.throws(() => validateManifest(bad,repository,'v1.0.9')); }
 });
-test('the release check handles first release, offline, same/older versions, and newer versions', async () => {
+test('public release checks use the GitHub release redirect without the rate-limited API', async () => {
   const current = {version:'1.0.8',development:true};
-  const empty = new AppUpdater({current,fetcher:async () => new Response(null,{status:404})});
+  const releasePage = `https://github.com/${repository}/releases`;
+  const redirect = (tag) => new Response(null, { status: 302, headers: { location: tag ? `${releasePage}/tag/v${tag}` : releasePage } });
+  const empty = new AppUpdater({current,accessFile:null,fetcher:async () => redirect()});
   assert.equal((await empty.check()).message,'No published updates yet.');
-  const offline = new AppUpdater({current,fetcher:async () => {throw new Error('offline');}});
+  const unavailable = new AppUpdater({current,accessFile:null,fetcher:async () => new Response(null, { status: 404 })});
+  assert.equal((await unavailable.check()).accessRequired, true);
+  const offline = new AppUpdater({current,accessFile:null,fetcher:async () => {throw new Error('offline');}});
   await assert.rejects(() => offline.check(),/offline/);
   for (const version of ['1.0.7','1.0.8']) {
     let calls = 0;
-    const updater = new AppUpdater({current,fetcher:async () => {calls++;return Response.json({tag_name:`v${version}`});}});
+    const updater = new AppUpdater({current,accessFile:null,fetcher:async (url) => {
+      calls++; assert.equal(url, `${releasePage}/latest`); return redirect(version);
+    }});
     assert.equal((await updater.check()).message,'You are up to date.');assert.equal(calls,1);
   }
-  const newer = new AppUpdater({current,platform:'darwin-arm64',fetcher:async url => url.includes('api.github.com') ? Response.json({tag_name:'v1.0.9',published_at:'2026-11-12T10:00:00Z'}) : Response.json(manifest())});
+  const newer = new AppUpdater({current,accessFile:null,platform:'darwin-arm64',fetcher:async (url) => {
+    if (url === `${releasePage}/latest`) return redirect('1.0.9');
+    assert.equal(url, releaseUrl(repository, 'v1.0.9', 'update-manifest.json'));
+    return Response.json(manifest());
+  }});
   assert.equal((await newer.check()).candidate.version,'1.0.9');
   assert.equal(JSON.stringify(newer.status()).includes('sha256'),false);
   await assert.rejects(() => newer.prepare('1.0.10'));
 });
+
+test('private release access is optional, works across restarts when remembered, and is never sent to a download redirect', async () => scratch(async (directory) => {
+  const token = 'github_pat_fixture_read_only';
+  const accessFile = path.join(directory, 'remembered.json');
+  const release = manifest();
+  const settings = {current:{version:'1.0.8',development:false}, accessFile, platform:'win32-x64'};
+  const api = `https://api.github.com/repos/${repository}/releases`;
+  const cdnUrl = 'https://release-assets.githubusercontent.com/fixture-manifest';
+  const fetcher = async (url, {headers}) => {
+    if (url === `https://github.com/${repository}/releases/latest`) {
+      assert.equal(headers.Authorization, undefined);
+      return new Response(null,{status:403});
+    }
+    if (url === cdnUrl) {
+      assert.equal(headers.Authorization, undefined);
+      return Response.json(release);
+    }
+    assert.equal(headers.Authorization, `Bearer ${token}`);
+    if (url === `${api}/latest`) return Response.json({tag_name:'v1.0.9',assets:[
+      {id:1,name:'update-manifest.json'},
+      {id:2,name:release.platforms['win32-x64'].name},
+    ]});
+    assert.equal(url, `${api}/assets/1`);
+    assert.equal(headers.Accept, 'application/octet-stream');
+    return new Response(null, { status: 302, headers: { location: cdnUrl } });
+  };
+  const updater = new AppUpdater({ ...settings, fetcher });
+  assert.equal((await updater.check()).accessRequired, true);
+  const result = await updater.check({githubToken:token,remember:true});
+  assert.equal(result.candidate.version, '1.0.9');
+  assert.equal(result.githubAccessSaved, true);
+  assert.equal(JSON.stringify(result).includes(token), false);
+  assert.equal(updater.candidate.downloadUrl, `${api}/assets/2`);
+  if (process.platform !== 'win32') assert.equal((await stat(accessFile)).mode & 0o777, 0o600);
+  const restarted = new AppUpdater({ ...settings, fetcher });
+  assert.equal((await restarted.check()).candidate.version, '1.0.9');
+  const expired = new AppUpdater({ ...settings, fetcher:async () => new Response(null,{status:401}) });
+  assert.equal((await expired.check()).accessRequired, true);
+  await restarted.forget();
+  assert.equal(await exists(accessFile), false);
+  assert.equal((await restarted.check()).accessRequired, true);
+}));
 test('download redirects cannot leave GitHub HTTPS asset hosts', async () => {
   for (const location of ['http://github.com/app','https://evil.example/app','https://github.com.evil.example/app','https://user:secret@github.com/app','https://127.0.0.1/app']) {
     let calls = 0;await assert.rejects(() => githubFetch('https://github.com/release',{fetcher:async () => {calls++;return new Response(null,{status:302,headers:{location}});}}),/Untrusted/);assert.equal(calls,1);

@@ -1,9 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { groupBoardTasks, filterTaskGroups, sortTaskGroups, orderSubtasks, selectableGroupTasks, taskAgeInDays, taskCreationTime, matchesTaskSearch, parseTaskSearch, isTaskOverdue } from "../lib/board-tasks.ts";
+import { groupBoardTasks, filterTaskGroups, sortTaskGroups, orderSubtasks, selectableGroupTasks, taskAgeInDays, taskCreationTime, matchesTaskSearch, parseTaskSearch, isTaskOverdue, sortTodayGroups, taskTodayReason } from "../lib/board-tasks.ts";
 import { validateUiSettings } from "../config/ui-settings.mjs";
 const task = (id, values = {}) => ({ id, jiraKey: `KAN-${id}`, title: `Task ${id}`, parentKey: null, isSubtask: false, archived: false, source: "jira", priority: 3, jiraPriority: "Medium", description: "", notes: "", updates: [], comments: [], labels: [], state: "In Progress", status: "now", syncStatus: "synced", ...values });
 const filters = (values = {}) => ({ view: "active", source: "all", priority: "all", state: "all", query: "", ...values });
+
+test("Today lists each planned, due, overdue, or fired task once and keeps a matching subtask with its parent", () => {
+  const today = "2026-11-30";
+  const rows = [
+    task(1, { areaId: "work", archived: true }),
+    task(2, { areaId: "work", parentKey: "KAN-1", dueDate: "2026-11-29", notifyAt: "2026-11-29T08:00:00Z", notifyFired: true, priority: 4 }),
+    task(3, { areaId: "work", parentKey: "KAN-1", dueDate: "2026-12-01" }),
+    task(4, { areaId: "work", dueDate: today, scheduledFor: today, priority: 2 }),
+    task(5, { areaId: "work", dueDate: "2026-11-29", priority: 3 }),
+    task(6, { areaId: "work", notifyAt: "2026-11-30T20:00:00Z" }),
+    task(7, { areaId: "personal", dueDate: today }),
+    task(8, { areaId: "work", archived: true, scheduledFor: today, dueDate: today, notifyAt: "2026-11-29T08:00:00Z", notifyFired: true }),
+    task(9, { areaId: "work", scheduledFor: today, dueDate: "2026-12-02" }),
+    task(10, { areaId: "work", scheduledFor: "2026-11-29" }),
+  ];
+  const view = filters({ view: "today", areaId: "work" });
+  const groups = sortTodayGroups(filterTaskGroups(groupBoardTasks(rows), view, today), "priority", today);
+  assert.deepEqual(groups.flatMap((group) => group.matches.map((row) => row.id)), [2, 5, 4, 9]);
+  assert.equal(groups[0].parent.id, 1);
+  assert.equal(taskTodayReason(rows[1], today), "Reminder fired");
+  assert.equal(taskTodayReason(rows[3], today), "Due today");
+  assert.equal(taskTodayReason(rows[3], "2026-12-01"), "Overdue");
+  assert.equal(taskTodayReason(rows[8], today), "Planned for today");
+  assert.equal(taskTodayReason(rows[8], "2026-12-01"), "");
+  assert.equal(rows[8].dueDate, "2026-12-02");
+  assert.deepEqual(filterTaskGroups(groupBoardTasks(rows), { ...view, areaId: "personal" }, today).flatMap((group) => group.matches.map((row) => row.id)), [7]);
+});
 
 test("subtasks and other Jira child issues appear once, inside their parent group", () => {
   const parent = task(1), child = task(2, { parentKey: "KAN-1", isSubtask: true }), otherChild = task(3, { parentKey: "KAN-1" });

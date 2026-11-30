@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir, cp, chmod, rm, open } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, cp, chmod, rm, open, rename } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -12,12 +12,17 @@ import { appSupport, updateRoot, accountPath, supportRoot } from './update-paths
 import { runUpdateCommand as run, extractUpdateArchive } from './update-process.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const redirectHosts = new Set(['github.com', 'api.github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com']);
-export async function githubFetch(url, { fetcher = fetch, signal = AbortSignal.timeout(600000) } = {}) {
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+export async function githubFetch(url, { fetcher = fetch, signal = AbortSignal.timeout(600000), token, accept = 'application/vnd.github+json' } = {}) {
+  const original = new URL(url);
   for (let redirects = 0; redirects < 6; redirects++) {
     const parsed = new URL(url);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || !redirectHosts.has(parsed.hostname)) throw new Error('Untrusted update download address.');
-    const response = await fetcher(parsed.href, { redirect: 'manual', signal, headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PersonalJiraBoard-Updater' } });
-    if (![301,302,303,307,308].includes(response.status)) return response;
+    const headers = { Accept: accept, 'User-Agent': 'PersonalJiraBoard-Updater' };
+    // Redirected asset downloads use their signed URL instead of the GitHub token.
+    if (token && parsed.origin === 'https://api.github.com' && parsed.href === original.href) headers.Authorization = `Bearer ${token}`;
+    const response = await fetcher(parsed.href, { redirect: 'manual', signal, headers });
+    if (!redirectStatuses.has(response.status)) return response;
     const location = response.headers.get('location'); await response.body?.cancel();
     if (!location) throw new Error('Invalid update redirect.'); url = new URL(location, parsed).href;
   }
@@ -36,27 +41,130 @@ export async function downloadVerified(response, destination, asset) {
   await handle.close();
 }
 async function jsonResponse(response, max = 1000000) {
-  if (!response.ok) throw new Error(`The update service returned ${response.status}. Try again later.`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Could not read the release information from GitHub (HTTP ${response.status}).`);
+  }
   let bytes = 0; const chunks = [];
   for await (const chunk of response.body) { bytes += chunk.length; if (bytes > max) throw new Error('The release information is too large.'); chunks.push(chunk); }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
+function validateGitHubToken(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{20,512}$/.test(value.trim())) throw new Error('Enter a valid GitHub personal access token.');
+  return value.trim();
+}
+function releaseAssetApi(base, release, name) {
+  const id = release.assets?.find((asset) => asset.name === name)?.id;
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error(`This release is missing ${name}.`);
+  return `${base}/assets/${id}`;
+}
 export class AppUpdater {
-  constructor({ fetcher = fetch, current = build, repository = updateSettings.repository, platform = process.env.PJB_UPDATE_PLATFORM || `${process.platform}-${process.arch}` } = {}) {
+  constructor({
+    fetcher = fetch, current = build, repository = updateSettings.repository,
+    platform = process.env.PJB_UPDATE_PLATFORM || `${process.platform}-${process.arch}`,
+    accessFile = path.join(updateRoot, 'github-release-access.json'),
+  } = {}) {
     this.fetcher = fetcher; this.current = current; this.repository = validateRepository(repository); this.platform = platform;
+    this.releasePage = `https://github.com/${this.repository}/releases`;
+    this.accessFile = accessFile; this.githubToken = null; this.githubAccessSaved = false;
     this.candidate = null; this.preparing = false;
   }
-  status() { let lastUpdate = null; try { lastUpdate = JSON.parse(readFileSync(path.join(updateRoot, 'last-result.json'), 'utf8')); } catch { /* No previous update. */ } return { lastUpdate, currentVersion: this.current.version, development: this.current.development, platform: this.platform, canInstall: Boolean(process.env.PJB_UPDATE_TARGET && process.env.PJB_NATIVE_PID), releasePage: `https://github.com/${this.repository}/releases`, candidate: this.candidate ? { version: this.candidate.version, publishedAt: this.candidate.publishedAt } : null }; }
-  async check() {
-    const response = await githubFetch(`https://api.github.com/repos/${this.repository}/releases/latest`, { fetcher: this.fetcher, signal: AbortSignal.timeout(20000) });
-    if (response.status === 404) { this.candidate = null; return { ...this.status(), message: 'No published updates yet.' }; }
-    const release = await jsonResponse(response);
-    if (release.draft || release.prerelease || !/^v\d+\.\d+\.\d+$/.test(release.tag_name)) throw new Error('The latest release is not a stable application version.');
-    if (compareVersions(release.tag_name.slice(1), this.current.version) <= 0) { this.candidate = null; return { ...this.status(), message: 'You are up to date.' }; }
-    const manifest = validateManifest(await jsonResponse(await githubFetch(releaseUrl(this.repository, release.tag_name, 'update-manifest.json'), { fetcher: this.fetcher, signal: AbortSignal.timeout(20000) })), this.repository, release.tag_name);
-    if (!manifest.platforms[this.platform]) throw new Error('This operating system is not supported by the release.');
-    this.candidate = { ...manifest, publishedAt: release.published_at };
+  status() {
+    let lastUpdate = null;
+    try { lastUpdate = JSON.parse(readFileSync(path.join(updateRoot, 'last-result.json'), 'utf8')); } catch { /* No previous update. */ }
+    return {
+      lastUpdate, currentVersion: this.current.version, development: this.current.development, platform: this.platform,
+      canInstall: Boolean(process.env.PJB_UPDATE_TARGET && process.env.PJB_NATIVE_PID),
+      releasePage: this.releasePage, githubAccessSaved: this.githubAccessSaved,
+      candidate: this.candidate ? { version: this.candidate.version } : null,
+    };
+  }
+  async savedToken() {
+    if (!this.accessFile) return null;
+    try {
+      const saved = JSON.parse(await readFile(this.accessFile, 'utf8'));
+      this.githubAccessSaved = saved.repository === this.repository;
+      return this.githubAccessSaved ? validateGitHubToken(saved.token) : null;
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        this.githubAccessSaved = true;
+        throw new Error('Could not read the saved GitHub access. Use Forget GitHub access and enter a new token.');
+      }
+      this.githubAccessSaved = false;
+      return null;
+    }
+  }
+  async rememberToken(token) {
+    await mkdir(path.dirname(this.accessFile), { recursive: true, mode: 0o700 });
+    const temporary = `${this.accessFile}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify({ repository: this.repository, token }), { mode: 0o600, flag: 'wx' });
+      await rename(temporary, this.accessFile);
+    } finally { await rm(temporary, { force: true }); }
+    this.githubAccessSaved = true;
+  }
+  async forget() {
+    if (this.accessFile) await rm(this.accessFile, { force: true });
+    this.githubToken = null; this.githubAccessSaved = false; this.candidate = null;
     return this.status();
+  }
+  async publicTag() {
+    const url = `${this.releasePage}/latest`;
+    const response = await this.fetcher(url, {
+      redirect: 'manual', signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'PersonalJiraBoard-Updater' },
+    });
+    await response.body?.cancel();
+    if ([401, 403, 404, 429].includes(response.status)) return null;
+    const location = response.headers.get('location');
+    if (!redirectStatuses.has(response.status) || !location) throw new Error(`GitHub could not identify the latest release (HTTP ${response.status}).`);
+    const target = new URL(location, url);
+    if (target.href === this.releasePage) return '';
+    const prefix = `${this.releasePage}/tag/`;
+    if (!target.href.startsWith(prefix)) throw new Error('Untrusted GitHub release address.');
+    return target.href.slice(prefix.length);
+  }
+  async check({ githubToken, remember = false } = {}) {
+    this.candidate = null;
+    const entered = githubToken === undefined ? null : validateGitHubToken(githubToken);
+    const token = entered || this.githubToken || await this.savedToken();
+    const base = `https://api.github.com/repos/${this.repository}/releases`;
+    const readRelease = (url, asset = false) => githubFetch(url, {
+      fetcher: this.fetcher, signal: AbortSignal.timeout(20000), token,
+      ...(asset ? { accept: 'application/octet-stream' } : {}),
+    });
+    let release, tag;
+    if (token) {
+      const response = await readRelease(`${base}/latest`);
+      if (response.status === 429 || (response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after')))) {
+        await response.body?.cancel();
+        throw new Error('GitHub is limiting release checks. Try again later or open GitHub Releases.');
+      }
+      if ([401, 403, 404].includes(response.status)) {
+        await response.body?.cancel();
+        return { ...this.status(), accessRequired: true, message: response.status === 401
+          ? 'GitHub rejected the token. Check that it is valid and has not expired.'
+          : 'GitHub could not read a release with this token. Check repository access and Contents read permission.' };
+      }
+      release = await jsonResponse(response);
+      tag = release.tag_name;
+      if (release.draft || release.prerelease) throw new Error('The latest release is not a stable application version.');
+    } else {
+      tag = await this.publicTag();
+      if (tag === null) return { ...this.status(), accessRequired: true, message: 'No public release is available. Use a GitHub access token for private releases.' };
+      if (tag === '') return { ...this.status(), message: 'No published updates yet.' };
+    }
+    if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error('The latest release is not a stable application version.');
+    if (compareVersions(tag.slice(1), this.current.version) > 0) {
+      const name = 'update-manifest.json';
+      const manifestUrl = release ? releaseAssetApi(base, release, name) : releaseUrl(this.repository, tag, name);
+      const manifest = validateManifest(await jsonResponse(await readRelease(manifestUrl, Boolean(release))), this.repository, tag);
+      const asset = manifest.platforms[this.platform];
+      if (!asset) throw new Error('This operating system is not supported by the release.');
+      this.candidate = { ...manifest, downloadUrl: release ? releaseAssetApi(base, release, asset.name) : asset.url, token };
+    }
+    if (entered && remember === true && this.accessFile) await this.rememberToken(entered);
+    this.githubToken = token;
+    return this.candidate ? this.status() : { ...this.status(), message: 'You are up to date.' };
   }
   async prepare(version) {
     if (this.preparing) throw new Error('An update is already downloading.');
@@ -67,7 +175,9 @@ export class AppUpdater {
       const release = this.candidate, asset = release.platforms[this.platform];
       await mkdir(directory, { recursive: true, mode: 0o700 });
       const archive = path.join(directory, 'package.zip');
-      await downloadVerified(await githubFetch(asset.url, { fetcher: this.fetcher }), archive, asset);
+      await downloadVerified(await githubFetch(release.downloadUrl, {
+        fetcher: this.fetcher, token: release.token, accept: 'application/octet-stream',
+      }), archive, asset);
       const packageRoot = this.platform.startsWith('darwin-') ? 'Personal Jira Board.app' : 'PersonalJiraBoard';
       await validateArchive(archive, packageRoot);
       const unpack = path.join(directory, 'unpacked'); await mkdir(unpack);

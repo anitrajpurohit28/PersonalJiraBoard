@@ -10,6 +10,7 @@ import { workspaceStore } from "../local/jira-store.mjs";
 import { jiraCacheChanges } from "../lib/jira-cache-changes.mjs";
 import { adfText } from "../lib/jira-fields.mjs";
 import { jiraFixture, accountId } from "./jira-fixture.mjs";
+import { BOARD_UNDO_MS } from "../lib/board-undo.mjs";
 
 const payload = (summary = "Offline task", extra = {}) => ({ requestId: randomUUID(), projectId: "10001", issueTypeId: "task", fields: { summary }, ...extra });
 const count = (fixture, method, endpoint) => fixture.calls.filter((call) => call.method === method && call.path === endpoint).length;
@@ -22,6 +23,57 @@ async function setup() {
   return { ...fixture, fixture, workspace, client };
 }
 const connection = (fixture) => new JiraConnection({ workspace: fixture.makeWorkspace(), createClient: fixture.makeClient, loadToken: async () => ({ token: "fake-test-token", source: "fixture" }), autoSync: false });
+
+test("Quick Add uses Jira's default priority without forcing a Medium override when replayed", async () => {
+  const { workspace, client, fixture } = await setup();
+  const context = workspace.state.createContexts["10001:task"];
+  context.fields.find((field) => field.fieldId === "priority").defaultValue = { id: "2" };
+  const created = await workspace.create(payload("Quick Add title", { useJiraDefaults: true }), null);
+  assert.equal(created.issue.fields.priority.name, "High");
+  const restarted = fixture.makeWorkspace();
+  await restarted.synchronize(client);
+  const creates = fixture.calls.filter((call) => call.method === "POST" && call.path === "/rest/api/3/issue");
+  assert.equal(creates.length, 1);
+  assert.equal(creates[0].body.fields.summary, "Quick Add title");
+  assert.equal(creates[0].body.fields.priority, undefined);
+  assert.equal(creates[0].body.fields.assignee.accountId, accountId);
+});
+
+test("Undo cancels a held completion before Jira sees it and preserves edits saved with the move", async () => {
+  const { workspace, client, fixture } = await setup();
+  const now = Date.now(), undo = { id: randomUUID(), expiresAt: now + BOARD_UNDO_MS };
+  const originalStatus = fixture.issues.get("KAN-1").fields.status.id;
+  workspace.now = () => new Date(now).toISOString();
+  const result = await workspace.update("KAN-1", { action: "done", fields: { summary: "New title" }, undo });
+  assert.equal(result.issue.fields.status.statusCategory.key, "done");
+  assert.deepEqual(result.undo, undo);
+
+  const restarted = fixture.makeWorkspace(); restarted.now = workspace.now;
+  await restarted.synchronize(client);
+  assert.equal(count(fixture, "POST", "/rest/api/3/issue/KAN-1/transitions"), 0);
+  assert.equal(restarted.queueSummary().pending, 1);
+  await restarted.run(() => restarted.undoBoardAction({ undo }));
+  assert.equal(restarted.viewIssue("KAN-1").fields.status.id, originalStatus);
+  assert.equal(restarted.viewIssue("KAN-1").fields.summary, "New title");
+  await restarted.synchronize(client);
+  assert.equal(fixture.issues.get("KAN-1").fields.summary, "New title");
+  assert.equal(fixture.issues.get("KAN-1").fields.status.id, originalStatus);
+  assert.equal(count(fixture, "POST", "/rest/api/3/issue/KAN-1/transitions"), 0);
+  assert.equal(restarted.queueSummary().pending, 0);
+});
+
+test("a completed undo window lets normal Jira replay proceed", async () => {
+  const { workspace, client, fixture } = await setup();
+  let now = Date.now();
+  workspace.now = () => new Date(now).toISOString();
+  const undo = { id: randomUUID(), expiresAt: now + BOARD_UNDO_MS };
+  await workspace.update("KAN-1", { action: "done", undo });
+  now = undo.expiresAt;
+  await assert.rejects(() => workspace.undoBoardAction({ undo }), /undo period has ended/i);
+  await workspace.synchronize(client);
+  assert.equal(fixture.issues.get("KAN-1").fields.status.statusCategory.key, "done");
+  assert.equal(workspace.queueSummary().pending, 0);
+});
 
 test("offline parent and subtasks survive restart and sync once with self-assignment and Medium", async () => {
   const { fixture, workspace } = await setup();
@@ -240,6 +292,66 @@ test("connection works offline after restart and automatically reconnects and fl
   assert.equal(restarted.publicStatus().connected, true);
   assert.equal(restarted.publicStatus().queue.pending, 0);
   assert.equal(count(fixture, "POST", "/rest/api/3/issue"), 1);
+});
+
+async function waitForSync(condition) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (condition()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail("Jira sync did not reach the expected state");
+}
+
+test("cached startup and task reads stay local, queued edits upload, and Sync now pulls the board", async () => {
+  const { fixture } = await setup();
+  const broker = connection(fixture); broker.autoSync = true;
+  try {
+    const before = fixture.calls.length;
+    const initial = await broker.status();
+    assert.equal(initial.phase, "cached");
+    await broker.command("issues");
+    await broker.command("issues", { retryPending: true });
+    await broker.command("edit-meta", { key: "KAN-1", refresh: "missing" });
+    await broker.command("details", { key: "KAN-1" });
+    assert.equal(fixture.calls.length, before);
+
+    fixture.issues.get("KAN-2").fields.summary = "Updated in Jira";
+    const undo = { id: randomUUID(), expiresAt: Date.now() + 350 };
+    const saved = await broker.command("update", { key: "KAN-1", targetStatusId: "10", undo });
+    assert.equal(saved.undo.id, undo.id);
+    assert.equal(fixture.calls.length, before, "A workflow edit waits for Undo before contacting Jira");
+    await waitForSync(() => broker.publicStatus().queue.pending === 0 && !broker.syncing);
+    assert.equal(fixture.issues.get("KAN-1").fields.status.id, "10");
+
+    assert.equal((await broker.command("issues")).issues.find(({ key }) => key === "KAN-2").fields.summary, "Task 2");
+    const synced = await broker.command("issues", { refresh: true });
+    assert.equal(synced.issues.find(({ key }) => key === "KAN-2").fields.summary, "Updated in Jira");
+    const idle = fixture.calls.length;
+    await broker.command("issues", { retryPending: true });
+    await broker.status();
+    assert.equal(fixture.calls.length, idle);
+  } finally { broker.disconnect(); }
+});
+
+test("an offline queued edit waits for a recovery event, then drains without more idle retries", async () => {
+  const { fixture } = await setup();
+  const broker = connection(fixture); broker.autoSync = true;
+  try {
+    await broker.status();
+    fixture.state.offline = true;
+    await broker.command("update", { key: "KAN-1", fields: { summary: "Queued offline" } });
+    await waitForSync(() => broker.publicStatus().phase === "offline" && !broker.syncing);
+    assert.equal(broker.publicStatus().queue.pending, 1);
+    assert.equal(broker.syncTimer, null);
+    const disconnected = fixture.calls.length;
+    await broker.status();
+    await broker.command("issues");
+    assert.equal(fixture.calls.length, disconnected);
+    fixture.state.offline = false;
+    const synced = await broker.command("issues", { retryPending: true });
+    assert.equal(synced.queue.pending, 0);
+    assert.equal(fixture.issues.get("KAN-1").fields.summary, "Queued offline");
+  } finally { broker.disconnect(); }
 });
 
 test("more than twenty blocked changes cannot starve an unrelated task", async () => {

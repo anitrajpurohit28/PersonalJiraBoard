@@ -1,6 +1,6 @@
 # Versioned desktop updates
 
-The Update button works in both the macOS and Windows desktop apps. It checks the public GitHub Releases source in `config/updates.json`; no GitHub login is needed to download updates. Browser mode can check releases and link to downloads, but installation happens in the desktop app.
+The Update button works in both the macOS and Windows desktop apps. It checks the GitHub Releases source in `config/updates.json`. Public release checks use GitHub’s latest release link. For a private repository, open **Update** and enter a fine-grained GitHub personal access token scoped to that repository with **Contents** set to **Read-only**. **Remember on this device** stores the token in the current OS user's app data. **Forget GitHub access** clears it. Browser mode can check releases and open downloads. Installation happens in the desktop app. [GitHub token setup](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
 
 ## Publish new code
 

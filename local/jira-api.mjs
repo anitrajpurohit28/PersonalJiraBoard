@@ -204,7 +204,7 @@ export class JiraApi {
     const fields = publicFields(await jiraPages((path) => this.request(path), `/rest/api/3/issue/createmeta/${project.id}/issuetypes/${type.id}`, "fields"));
     const priority = fields.find((field) => field.fieldId === "priority");
     const medium = priority?.allowedValues.find((value) => /^medium$/i.test(value.name || value.value || ""));
-    if (medium) priority.defaultValue = medium;
+    if (medium && priority.defaultValue === undefined) priority.defaultValue = medium;
     if (type.subtask) {
       const parent = fields.find((field) => field.fieldId === "parent");
       if (parent) { parent.required = true; parent.hasDefaultValue = false; }
@@ -245,7 +245,7 @@ export class JiraApi {
     return this.exclusive(async () => {
       if (!/^[a-f0-9-]{36}$/i.test(payload.requestId || "")) throw jiraError("A creation request ID is required.");
       const context = await this.createContext(payload.projectId, payload.issueTypeId);
-      let { fields } = personalFields(context.fields, payload.fields, this.identity.accountId, { creating: true, subtask: context.issueType.subtask });
+      let { fields } = personalFields(context.fields, payload.fields, this.identity.accountId, { creating: true, useJiraDefaults: payload.useJiraDefaults === true && !context.issueType.subtask, subtask: context.issueType.subtask });
       if (fields.parent) {
         const parent = await this.scopedIssue(fields.parent.key);
         if (String(parent.fields.project?.id) !== context.project.id || parent.fields.issuetype?.subtask) throw jiraError("Choose a parent task in the same project, rather than another subtask.");

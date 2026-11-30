@@ -4,6 +4,8 @@ import { requestJiraHelper } from "../lib/jira-helper";
 import { cacheJiraResult } from "../lib/jira-result";
 import { storedAreas } from "./jira-areas";
 import { areaCreationStatement, areaMoveStatements, parseArea, parseAreaId, type TaskArea, type AreaTask } from "../lib/task-areas";
+import type { BoardUndo } from "../lib/board-undo.mjs";
+import { recordBoardUndo, type BoardUndoChange } from "./board-undo";
 
 type DB = Awaited<ReturnType<typeof ensureTaskSchema>>;
 export async function listAreas(db?: DB) {
@@ -35,19 +37,35 @@ export async function saveArea(payload: unknown, id?: string) {
   }
   return { area: { id: areaId, name: value.name }, areas: await listAreas(d1) };
 }
-export async function moveToArea(ids: unknown, value: unknown, db?: DB) {
+export async function moveToArea(ids: unknown, value: unknown, db?: DB, undo?: BoardUndo) {
   const { sync, result } = await initializeJiraAreas();
   const d1 = db || await ensureTaskSchema(), areaId = await requireArea(value, d1);
-  const move = areaMoveStatements(await areaTaskRows(d1), ids, areaId);
+  const taskAreas = await areaTaskRows(d1);
+  const move = areaMoveStatements(taskAreas, ids, areaId);
+  const changes: BoardUndoChange[] = [];
+  let localIds = move.ids;
+  let statements = move.statements.map(({ sql, params }) => d1.prepare(sql).bind(...params));
   if (sync.managed && result.areasMigrated) {
     if (!sync.ready) throw Object.assign(new Error(sync.message), { status: 400 });
     const option = areaId ? (await storedAreas(d1)).find((area) => area.id === areaId) : null;
     if (areaId && (!option?.jira_option_id || option.disabled)) throw Object.assign(new Error("Choose an available Area from Jira."), { status: 400 });
     const rows = (await d1.prepare("SELECT id, jira_key, source FROM tasks WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(move.ids)).all<{ id: number; jira_key: string; source: string }>()).results;
     const keys = rows.filter((row) => row.source === "jira").map((row) => row.jira_key);
-    if (keys.length) await cacheJiraResult(await requestJiraHelper("areas-assign", "POST", { keys, optionId: option?.jira_option_id || null }));
-    const localIds = rows.filter((row) => row.source !== "jira").map((row) => row.id);
-    if (localIds.length) await d1.prepare("INSERT INTO personal_task_areas (task_id, area_id) SELECT value, ? FROM json_each(?) WHERE 1 ON CONFLICT(task_id) DO UPDATE SET area_id = excluded.area_id").bind(areaId, JSON.stringify(localIds)).run();
-  } else await d1.batch(move.statements.map(({ sql, params }) => d1.prepare(sql).bind(...params)));
-  return { ok: true, ids: move.ids, areaId };
+    if (keys.length) {
+      const assigned = await requestJiraHelper("areas-assign", "POST", { keys, optionId: option?.jira_option_id || null, undo });
+      await cacheJiraResult(assigned);
+      if (assigned.undo) changes.push({ kind: "jira" });
+    }
+    localIds = rows.filter((row) => row.source !== "jira").map((row) => row.id);
+    statements = localIds.length ? [d1.prepare("INSERT INTO personal_task_areas (task_id, area_id) SELECT value, ? FROM json_each(?) WHERE 1 ON CONFLICT(task_id) DO UPDATE SET area_id = excluded.area_id").bind(areaId, JSON.stringify(localIds))] : [];
+  }
+  if (undo && localIds.length) {
+    const selected = new Set(localIds);
+    for (const row of taskAreas) if (selected.has(row.id) && row.areaId !== areaId) {
+      changes.push({ kind: "area", id: row.id, previous: row.areaId, next: areaId });
+    }
+  }
+  const receipt = recordBoardUndo(d1, undo, changes);
+  if (statements.length || receipt.length) await d1.batch([...statements, ...receipt]);
+  return { ok: true, ids: move.ids, areaId, undo: receipt.length ? undo : undefined };
 }

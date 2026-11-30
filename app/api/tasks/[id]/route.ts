@@ -4,8 +4,11 @@ import { requestJiraHelper } from "../../../../lib/jira-helper";
 import { cacheJiraResult } from "../../../../lib/jira-result";
 import { assertLocalMutation, errorResponse } from "../../../../lib/local-request";
 import { fireReminderStatement, reminderEdit } from "../../../../lib/task-reminders";
+import { normalizedDate } from "../../../../lib/jira-fields.mjs";
+import { readBoardUndo } from "../../../../lib/board-undo.mjs";
+import { jiraReminderUndo, localStatusUndo, recordBoardUndo, type BoardUndoChange, type WorkflowRow } from "../../../../db/board-undo";
 
-type Row = { id: number; source: string; jira_key: string; title: string; priority: number; status: string; notes: string; notify_at: string | null; notify_fired: number; archived: number; completed_at: string | null };
+type Row = WorkflowRow & { source: string; jira_key: string; title: string; priority: number; notes: string; scheduled_for: string | null };
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
@@ -23,39 +26,64 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const result = await d1.prepare(statement.sql).bind(...statement.params).run();
       return Response.json({ ok: true, fired: Boolean(result.meta.changes) });
     }
-    let reminder = reminderEdit(payload.notifyAt === undefined ? undefined : cleanNotifyAt(payload.notifyAt));
-    let reminderSql = reminder.sql ? `, ${reminder.sql}` : "";
+    const undo = readBoardUndo(payload.undo);
+    if (payload.scheduledFor !== undefined) {
+      const day = payload.scheduledFor;
+      if (Object.keys(payload).some((key) => !["scheduledFor", "undo"].includes(key)) ||
+        (day !== null && (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) || normalizedDate(day)?.slice(0, 10) !== day))) {
+        return Response.json({ error: "Choose a valid day for this task." }, { status: 400 });
+      }
+      if (current.archived) return Response.json({ error: "Reopen the completed task before planning it." }, { status: 409 });
+      if (day === current.scheduled_for) return Response.json({ ok: true });
+      const update = d1.prepare("UPDATE tasks SET scheduled_for = ? WHERE id = ? AND archived = 0 AND scheduled_for IS ?")
+        .bind(day, id, current.scheduled_for);
+      const receipt = recordBoardUndo(d1, undo, [{ kind: "schedule", id, previous: current.scheduled_for, next: day }]);
+      const [result] = await d1.batch([update, ...receipt]);
+      if (!result.meta.changes) return Response.json({ error: "The task changed. Refresh the board and try again." }, { status: 409 });
+      return Response.json({ ok: true, undo: receipt.length ? undo : undefined });
+    }
+    let recorded = false;
+    const undoChanges: BoardUndoChange[] = [];
     let warning = "";
     if (current.source === "jira") {
       const action = payload.action || (payload.status === "done" ? "done" : payload.status === "now" ? "restore" : undefined);
       if (payload.title !== undefined || payload.priority !== undefined || (payload.status !== undefined && !["done", "now"].includes(payload.status))) return Response.json({ error: "Use Jira fields and workflow transitions to edit this task." }, { status: 400 });
       if ((payload.fields && Object.keys(payload.fields).length) || payload.targetStatusId || payload.targetColumnId || action) {
-        const result = await requestJiraHelper("update", "POST", { key: current.jira_key, fields: payload.fields, baseFields: payload.baseFields, targetStatusId: payload.targetStatusId, targetColumnId: payload.targetColumnId, transitionFields: payload.transitionFields, expectedUpdatedAt: payload.expectedUpdatedAt, action });
+        const result = await requestJiraHelper("update", "POST", { key: current.jira_key, fields: payload.fields, baseFields: payload.baseFields, targetStatusId: payload.targetStatusId, targetColumnId: payload.targetColumnId, transitionFields: payload.transitionFields, expectedUpdatedAt: payload.expectedUpdatedAt, action, undo });
+        const before = current;
         await cacheJiraResult(result, { complete: false });
         warning = typeof result.warning === "string" ? result.warning : "";
         current = await d1.prepare("SELECT * FROM tasks WHERE id = ?").bind(id).first<Row>() || current;
+        if (result.undo) undoChanges.push({ kind: "jira" }, ...(current.archived ? jiraReminderUndo(before) : []));
       }
-      await d1.prepare(`UPDATE tasks SET notes = ?${reminderSql}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
-        .bind(payload.notes === undefined ? current.notes : cleanText(payload.notes, 8000), ...reminder.params, id).run();
+      const reminder = reminderEdit(payload.notifyAt === undefined ? undefined : cleanNotifyAt(payload.notifyAt));
+      const receipt = recordBoardUndo(d1, undo, undoChanges);
+      const update = d1.prepare(`UPDATE tasks SET notes = ?${reminder.sql ? `, ${reminder.sql}` : ""}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+        .bind(payload.notes === undefined ? current.notes : cleanText(payload.notes, 8000), ...reminder.params, id);
+      await d1.batch([update, ...receipt]);
+      recorded = receipt.length > 0;
     } else {
       const title = payload.title === undefined ? current.title : cleanText(payload.title, 300);
       if (!title) return Response.json({ error: "Title is required." }, { status: 400 });
       const status = isWorkflowStatus(payload.status) ? payload.status : current.status;
       const done = status === "done";
-      reminder = reminderEdit(done ? null : payload.notifyAt === undefined ? undefined : cleanNotifyAt(payload.notifyAt), done);
-      reminderSql = reminder.sql ? `, ${reminder.sql}` : "";
-      await d1.prepare(`UPDATE tasks SET title = ?, priority = ?, status = ?, notes = ?${reminderSql}, archived = ?,
+      const doneAt = new Date().toISOString();
+      const reminder = reminderEdit(done ? null : payload.notifyAt === undefined ? undefined : cleanNotifyAt(payload.notifyAt), done);
+      const receipt = recordBoardUndo(d1, undo, localStatusUndo(current, status, doneAt));
+      const update = d1.prepare(`UPDATE tasks SET title = ?, priority = ?, status = ?, notes = ?${reminder.sql ? `, ${reminder.sql}` : ""}, archived = ?,
         completed_at = ?, manual_order = CASE WHEN status = ? THEN manual_order ELSE NULL END, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(
         title, payload.priority === undefined ? current.priority : cleanPriority(payload.priority), status,
         payload.notes === undefined ? current.notes : cleanText(payload.notes, 8000), ...reminder.params, done ? 1 : 0,
-        done ? current.completed_at || new Date().toISOString() : null, status, id,
-      ).run();
+        done ? current.completed_at || doneAt : null, status, id,
+      );
+      await d1.batch([update, ...receipt]);
+      recorded = receipt.length > 0;
     }
     if (payload.descriptionFormat !== undefined) {
       const change = descriptionFormatUpdate(id,payload.descriptionFormat);
       await d1.prepare(change.sql).bind(...change.params).run();
     }
-    return Response.json({ ok: true, warning });
+    return Response.json({ ok: true, warning, undo: recorded ? undo : undefined });
   } catch (error) { return errorResponse(error, "Unable to save task."); }
 }
 

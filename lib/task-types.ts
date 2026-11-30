@@ -25,6 +25,7 @@ export type Task = {
   issueType: string | null;
   parentKey: string | null;
   dueDate: string | null;
+  scheduledFor?: string | null;
   labels: string[];
   tags: TaskTag[];
   areaId: string | null;

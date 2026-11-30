@@ -22,7 +22,7 @@ type TaskRow = {
   jira_project_id: string | null; jira_project_key: string | null; jira_issue_type_id: string | null; jira_issue_type: string | null;
   jira_parent_key: string | null; jira_due_date: string | null; jira_labels: string | null; jira_created_at: string | null; jira_updated_at: string | null;
   jira_sync_status: string | null; jira_sync_error: string | null; jira_is_subtask: number;
-  jira_comments: string | null;
+  jira_comments: string | null; scheduled_for: string | null;
   archived: number; completed_at: string | null; created_at: string; updated_at: string;
 };
 
@@ -44,7 +44,7 @@ export async function GET(request: Request) {
       jiraStatusId: row.jira_status_id, description: row.jira_description || "", descriptionFormat: row.description_format, jiraPriorityId: row.jira_priority_id,
       jiraAssigneeId: row.jira_assignee_id, projectId: row.jira_project_id, projectKey: row.jira_project_key,
       issueTypeId: row.jira_issue_type_id, issueType: row.jira_issue_type, parentKey: row.jira_parent_key,
-      dueDate: row.jira_due_date, labels: JSON.parse(row.jira_labels || "[]"), jiraUpdatedAt: row.jira_updated_at,
+      dueDate: row.jira_due_date, scheduledFor: row.scheduled_for, labels: JSON.parse(row.jira_labels || "[]"), jiraUpdatedAt: row.jira_updated_at,
       syncStatus: row.jira_sync_status || "synced", syncError: row.jira_sync_error || "",
       isSubtask: Boolean(row.jira_is_subtask),
       areaId: areas.get(row.id) || null,
@@ -77,7 +77,7 @@ export async function POST(request: Request) {
     const selectedTags = (await storedTags(d1)).filter((tag) => tagIds.includes(tag.id));
     if (payload.tagIds !== undefined && payload.fields?.labels !== undefined && !Array.isArray(payload.fields.labels)) return Response.json({ error: "Labels must be a list." }, { status: 400 });
     const fields = { ...payload.fields, ...(payload.tagIds !== undefined ? { labels: [...new Set([...(payload.fields?.labels || []), ...selectedTags.map((tag) => tag.jira_label!)])] } : {}) };
-    const result = await requestJiraHelper("create", "POST", { requestId: payload.requestId, projectId: payload.projectId, issueTypeId: payload.issueTypeId, fields, areaOptionId: selectedArea?.jira_option_id || null, parentKey: payload.parentKey, subtasks: payload.subtasks?.map((child: {requestId:string;fields:unknown}) => ({ requestId:child.requestId,fields:child.fields })) });
+    const result = await requestJiraHelper("create", "POST", { requestId: payload.requestId, projectId: payload.projectId, issueTypeId: payload.issueTypeId, fields, areaOptionId: selectedArea?.jira_option_id || null, parentKey: payload.parentKey, ...(payload.useJiraDefaults === true ? { useJiraDefaults: true } : {}), subtasks: payload.subtasks?.map((child: {requestId:string;fields:unknown}) => ({ requestId:child.requestId,fields:child.fields })) });
     let warning = typeof result.warning === "string" ? result.warning : "";
     let id: number | undefined;
     try {
