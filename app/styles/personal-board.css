@@ -80,6 +80,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 .search { flex: 1; min-width: 160px; }
 .notice { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 12px 0; padding: 12px 16px; background: var(--info-bg); border: 1px solid var(--info-border); border-radius: 8px; font-size: 13px; }
 .notice.error { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
+.board-content > .notice.error > span { min-width: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .notice button { background: transparent; border: 0; font-size: 12px; }
 .undo-notice { background: var(--surface); border-color: var(--border); }
 .undo-notice.floating { position: fixed; right: 20px; bottom: 12px; z-index: 15; max-width: calc(100vw - 40px); box-shadow: 0 4px 20px #12203f25; }

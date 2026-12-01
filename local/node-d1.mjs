@@ -11,7 +11,13 @@ export function databasePath(directory) {
       .filter(name => name.toLowerCase().endsWith('.sqlite') && name.toLowerCase() !== 'metadata.sqlite')
       .map(name => path.join(legacy, name))
     : [];
-  if (existsSync(native) && files.length || files.length > 1) throw new Error('Multiple local task databases found. Keep a backup and resolve the data path before starting.');
+  if ((existsSync(native) && files.length) || files.length > 1) {
+    throw new Error([
+      'Multiple local task databases found.',
+      path.resolve(directory),
+      'Copy this path into your file manager. Close Personal Jira Board and back up the entire folder before moving database files.',
+    ].join('\n'));
+  }
   return files[0] || native;
 }
 export function openNodeD1(file) {

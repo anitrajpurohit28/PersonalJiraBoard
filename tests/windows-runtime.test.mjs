@@ -69,7 +69,11 @@ test('Windows still refuses to choose between multiple task databases', () => {
 
     rmSync(path.join(legacy, 'second.sqlite'));
     writeFileSync(native, '');
-    assert.throws(() => databasePath(directory), /Multiple local task databases/);
+    assert.throws(() => databasePath(directory), (error) => {
+      assert.equal(error.message.split('\n')[1], path.resolve(directory));
+      assert.match(error.message, /back up the entire folder/);
+      return true;
+    });
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 

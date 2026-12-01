@@ -122,6 +122,12 @@ If an older launcher reports that the runtime cache already exists, close Person
 
 After rebuilding with the cache fix, the launcher serializes cache setup and handles incomplete entries automatically.
 
+## Multiple local task databases
+
+The board shows the exact data folder when it finds competing databases. Copy the path from the banner and paste it into File Explorer. Quit the desktop app and any browser-mode server for the same account before backing up the whole folder.
+
+If your work is already synced and you only need the Jira copy, add `-backup` to the affected folder's name. Open the app and use **Jira sync → Sync now** to repopulate the local database. To recover local reminders, private notes or manual order, keep the folder and its SQLite sidecar files together for inspection.
+
 ## Data and recovery
 
 | Location | Contents |
