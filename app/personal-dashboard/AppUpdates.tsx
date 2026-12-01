@@ -1,28 +1,113 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TaskModal } from "./TaskModal";
 import { requestJson } from "./api";
 import updateSettings from "../../config/updates.json";
 
-type UpdateStatus = { currentVersion: string; development: boolean; canInstall: boolean; candidate: { version: string } | null; releasePage: string; accessRequired?: boolean; githubAccessSaved?: boolean; message?: string; jobId?: string; readyVersion?: string; lastUpdate?: { ok: boolean; error?: string } };
+type InstallRequest = { jobId: string; phase: "waiting" | "installing" | "failed"; expiresAt: number };
+type Progress = { phase: "downloading" | "verifying"; percent?: number };
+type UpdateStatus = { currentVersion: string; development: boolean; canInstall: boolean; candidate: { version: string } | null; releasePage: string; accessRequired?: boolean; githubAccessSaved?: boolean; message?: string; jobId?: string; readyVersion?: string; lastUpdate?: { jobId?: string; version?: string; ok: boolean; error?: string }; progress?: Progress | null; installRequest?: InstallRequest | null };
 type NativeUpdates = { webkit?: { messageHandlers?: { taskUpdates?: { postMessage: (id: string) => void } } }; chrome?: { webview?: { postMessage: (value: unknown) => void } } };
+function updateCommand(action: string, payload: Record<string, unknown> = {}) {
+  return requestJson("/api/app-updates", { method: "POST", body: JSON.stringify({ action, ...payload }) });
+}
+
 export function AppUpdates() {
   const [open, setOpen] = useState(false), [status, setStatus] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState(false), [phase, setPhase] = useState(""), [error, setError] = useState("");
   const [githubToken, setGithubToken] = useState("");
   const [remember, setRemember] = useState(false);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [installing, setInstalling] = useState<string | null>(null);
+  const [installed, setInstalled] = useState(false);
+  const nativeJob = useRef<string | null>(null);
   const releasePage = status?.releasePage || `https://github.com/${updateSettings.repository}/releases`;
   useEffect(() => {
-    const failed = (event: Event) => { setBusy(false); setPhase(""); setError(String((event as CustomEvent).detail || "The installer could not start. Try again.")); };
+    const failed = (event: Event) => {
+      const jobId = nativeJob.current;
+      nativeJob.current = null;
+      if (jobId) void updateCommand("fail", { jobId }).catch(() => {});
+      setInstalling(null); setBusy(false); setPhase(""); setError(String((event as CustomEvent).detail || "The installer could not start. Try again."));
+    };
     window.addEventListener("personal-jira-update-error", failed);
     return () => window.removeEventListener("personal-jira-update-error", failed);
   }, []);
+  useEffect(() => {
+    const host = window as Window & NativeUpdates;
+    const macBridge = host.webkit?.messageHandlers?.taskUpdates;
+    const windowsBridge = host.chrome?.webview;
+    if (!macBridge && !windowsBridge) return;
+    let cancelled = false, polling = false;
+    async function poll() {
+      if (polling || nativeJob.current) return;
+      polling = true;
+      try {
+        const { installRequest } = await requestJson("/api/app-updates", { signal: AbortSignal.timeout(4000) }) as UpdateStatus;
+        if (cancelled || installRequest?.phase !== "waiting" || installRequest.expiresAt <= Date.now()) return;
+        const editing = [...document.querySelectorAll("dialog[open]")].some((item) => item.getAttribute("aria-label") !== "Application updates");
+        if (editing || document.querySelector(".bulk-bar[aria-busy=true]")) return;
+        const { jobId } = installRequest;
+        if (!(await updateCommand("claim", { jobId })).claimed) return;
+        nativeJob.current = jobId;
+        try {
+          if (macBridge) macBridge.postMessage(jobId);
+          else windowsBridge?.postMessage({ type: "app-update-install", jobId });
+        } catch (error) {
+          window.dispatchEvent(new CustomEvent("personal-jira-update-error", { detail: (error as Error).message }));
+        }
+      } catch { /* The local server may be restarting. */ }
+      finally { polling = false; }
+    }
+    const timer = window.setInterval(() => void poll(), 1500);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    if (!busy || (!installing && !phase.startsWith("Downloading"))) return;
+    let cancelled = false, polling = false;
+    const deadline = Date.now() + 5 * 60 * 1000;
+    let requestExpiresAt: number | undefined;
+    const finish = (update?: UpdateStatus, message?: string) => {
+      setBusy(false); setPhase(""); setInstalling(null); setProgress(null);
+      if (message) setError(message);
+      else if (update) { setStatus(update); setInstalled(true); }
+    };
+    async function poll() {
+      if (polling || cancelled) return;
+      polling = true;
+      try {
+        const next = await requestJson("/api/app-updates", { signal: AbortSignal.timeout(4000) }) as UpdateStatus;
+        if (cancelled) return;
+        if (!installing) { setProgress(next.progress || null); return; }
+        if (next.lastUpdate?.jobId === installing) {
+          finish(next, next.lastUpdate.ok ? undefined : next.lastUpdate.error || "The update did not finish.");
+          return;
+        }
+        if (next.installRequest?.jobId === installing) {
+          if (next.installRequest.phase === "failed") { finish(undefined, "The installer could not start. Check for updates and try again."); return; }
+          requestExpiresAt = next.installRequest.phase === "waiting" ? next.installRequest.expiresAt : undefined;
+        }
+      } catch { /* Keep showing progress while the board server restarts. */ }
+      finally {
+        polling = false;
+        if (!cancelled && installing) {
+          if (requestExpiresAt && requestExpiresAt <= Date.now()) finish(undefined, "The desktop app did not accept the request. Save and close any open task editor and check for updates again.");
+          else if (Date.now() > deadline) finish(undefined, "Check the desktop app for the installation result.");
+        }
+      }
+    }
+    const timer = window.setInterval(() => void poll(), 1000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [busy, installing, phase]);
+
   async function action(action: "check" | "prepare" | "forget", access?: { githubToken: string; remember: boolean }) {
     setBusy(true);
     setError("");
+    setProgress(null);
+    setInstalled(false);
     setPhase(action === "check" ? "Checking for updates…" : action === "forget" ? "Clearing saved GitHub access…" : "Downloading and verifying the update… This can take a few minutes.");
     try {
-      const next = await requestJson("/api/app-updates", { method: "POST", body: JSON.stringify({ action, version: status?.candidate?.version, ...access }) });
+      const next = await updateCommand(action, { version: status?.candidate?.version, ...access });
       setStatus(action === "forget" ? { ...next, message: "GitHub access cleared. Choose Check again to check for updates." } : next);
     } catch (error) {
       setError(error instanceof Error ? error.message : "Unable to check for updates.");
@@ -30,28 +115,34 @@ export function AppUpdates() {
         const saved = await requestJson("/api/app-updates").catch(() => null);
         if (saved) setStatus(saved);
       }
-    } finally { setBusy(false); setPhase(""); }
+    } finally { setBusy(false); setPhase(""); setProgress(null); }
   }
-  function install() {
+  async function install() {
     if (!status?.jobId) return;
-    const host = window as Window & NativeUpdates;
-    setError(""); setBusy(true); setPhase("Restarting to install… Your local work will be backed up.");
+    setError(""); setBusy(true); setPhase("Installing and restarting Personal Jira Board…");
     try {
-      if (host.webkit?.messageHandlers?.taskUpdates) host.webkit.messageHandlers.taskUpdates.postMessage(status.jobId);
-      else if (host.chrome?.webview) host.chrome.webview.postMessage({ type: "app-update-install", jobId: status.jobId });
-      else throw new Error("Open the installed desktop app to install this update.");
+      await updateCommand("install", { jobId: status.jobId });
+      setInstalling(status.jobId);
     } catch (error) { setError((error as Error).message); setBusy(false); setPhase(""); }
   }
+  const progressLabel = progress?.phase === "verifying" ? "Verifying and preparing the update…" : phase;
+  const percent = progress?.phase === "downloading" ? progress.percent : undefined;
   return <>
     <button type="button" className="layout-toggle" onClick={() => { setOpen(true); void action("check"); }}>Update</button>
     {open ? <TaskModal title="Application updates" busy={busy} onClose={() => { setOpen(false); setGithubToken(""); setRemember(false); }}>
       <div className="app-updates" aria-live="polite">
         {status ? <p>Version {status.currentVersion}{status.development ? " · Local build" : ""}</p> : null}
-        {phase ? <p role="status">{phase}</p> : null}
+        {busy ? <div className="update-progress">
+          <div role="status"><span aria-hidden="true" className="update-spinner" />{progressLabel}</div>
+          <progress aria-label="Update progress" max={100} value={percent} />
+          {percent !== undefined ? <small>{percent}% downloaded</small> : null}
+          {installing ? <small>Keep this page open. If a task editor is open in the desktop app, close it to finish saving your edits.</small> : null}
+        </div> : null}
+        {installed ? <><p role="status">Version {status?.lastUpdate?.version || status?.currentVersion} installed.</p><button type="button" className="primary" onClick={() => window.location.reload()}>Reload board</button></> : null}
         {error ? <p role="alert" className="notice error">{error}</p> : status?.lastUpdate?.ok === false ? <p role="alert" className="notice error">The previous update did not finish: {status.lastUpdate.error}</p> : null}
-        {!busy && status && !error ? <>
-          {status.jobId ? <><p>Version {status.readyVersion} is ready. The app will close and reopen. Your Jira connection, tasks, and offline changes will be preserved.</p><button className="primary" onClick={install}>Restart &amp; update</button></>
-          : status.candidate ? <><p>Version {status.candidate.version} is available.</p>{status.canInstall ? <button className="primary" onClick={() => void action("prepare")}>Download update</button> : <p>Install updates from the desktop app. <a href={status.releasePage} target="_blank" rel="noreferrer">Download desktop releases</a></p>}</>
+        {!busy && status && !error && !installed ? <>
+          {status.jobId ? <><p>Version {status.readyVersion} is ready. Personal Jira Board will back up your local work and restart.</p><button className="primary" onClick={() => void install()}>Restart &amp; update</button></>
+          : status.candidate ? <><p>Version {status.candidate.version} is available.</p>{status.canInstall ? <button className="primary" onClick={() => void action("prepare")}>Download update</button> : <p>Download the desktop package for this computer. <a href={`${status.releasePage}/tag/v${status.candidate.version}`} target="_blank" rel="noreferrer">Download desktop release</a></p>}</>
           : <p>{status.message || "You are up to date."}</p>}
         </> : null}
         {!busy && status?.accessRequired ? <form className="update-access-form" onSubmit={(event) => {
@@ -65,7 +156,7 @@ export function AppUpdates() {
           <label className="remember-update-access"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} /> Remember on this device</label>
           <div><button type="submit" className="primary" disabled={!githubToken.trim()}>Check with token</button></div>
         </form> : null}
-        {!busy && !status?.jobId ? <button onClick={() => void action("check")}>Check again</button> : null}
+        {!busy && !installed && (!status?.jobId || error) ? <button onClick={() => void action("check")}>Check again</button> : null}
         {!busy && status?.githubAccessSaved && !status.jobId ? <button onClick={() => void action("forget")}>Forget GitHub access</button> : null}
         {!busy && (error || status?.accessRequired) ? <p><a href={releasePage} target="_blank" rel="noreferrer">Open GitHub Releases</a></p> : null}
       </div>

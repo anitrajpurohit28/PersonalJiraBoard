@@ -1,14 +1,13 @@
 import { readFile, writeFile, mkdir, rename, open } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { storageNamespace } from "../config/settings.mjs";
 import { jiraError } from "../lib/jira-fields.mjs";
 
-const root = process.platform === "darwin" ? path.join(homedir(), "Library", "Application Support") : process.platform === "win32" ? process.env.LOCALAPPDATA || path.join(homedir(), "AppData", "Local") : process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config");
-export const privateDirectory = process.env.PERSONAL_TASK_BOARD_PRIVATE_DIR || path.join(root, "PersonalTaskBoard", "private", storageNamespace);
+import { taskStorageDirectory } from "./storage-paths.mjs";
+
+export const privateDirectory = taskStorageDirectory("private", storageNamespace);
 const suppliedFile = fileURLToPath(new URL("../config/credentials.json", import.meta.url));
-const savedFile = path.join(privateDirectory, "credentials.json");
 
 export function validateApiToken(value) {
   if (typeof value !== "string" || !value.trim() || /[\s\r\n]/.test(value.trim()) || value.length > 10000) throw jiraError("Enter a valid Jira API token.");
@@ -27,15 +26,16 @@ async function readToken(file) {
   try { text = await readFile(file, "utf8"); } catch (error) { if (error.code === "ENOENT") return null; throw error; }
   return parseCredentialToken(text, file);
 }
-export async function loadApiToken() {
+export async function loadApiToken(directory = privateDirectory) {
   if (process.env.JIRA_API_TOKEN) return { token: validateApiToken(process.env.JIRA_API_TOKEN), source: "environment" };
   const supplied = await readToken(suppliedFile);
   if (supplied) return { token: supplied, source: "config/credentials.json" };
-  const saved = await readToken(savedFile);
+  const saved = await readToken(path.join(directory, "credentials.json"));
   return saved ? { token: saved, source: "saved on this device" } : null;
 }
-export async function saveApiToken(token) {
-  await mkdir(privateDirectory, { recursive: true, mode: 0o700 });
+export async function saveApiToken(token, directory = privateDirectory) {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const savedFile = path.join(directory, "credentials.json");
   const temporary = `${savedFile}.tmp`;
   await writeFile(temporary, JSON.stringify({ apiToken: validateApiToken(token) }, null, 2), { mode: 0o600 });
   await rename(temporary, savedFile);

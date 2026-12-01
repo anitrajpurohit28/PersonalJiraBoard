@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { localSettings, appProtocolVersion, helperProtocolVersion } from '../config/local-settings.mjs';
 import { configurationFor, validateSettings } from '../lib/app-config.mjs';
+import { packagingPrivateDirectory } from '../local/storage-paths.mjs';
 import build from '../config/build-info.json' with { type: 'json' };
 const root = fileURLToPath(new URL('../', import.meta.url)), target = path.resolve(process.argv[2]), app = path.join(target, 'app');
 if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Package on Windows with x64 Node.');
@@ -19,7 +20,7 @@ if (useLocalAccount) {
   try { account = validateSettings(JSON.parse((await readFile(sourceAccount, 'utf8')).replace(/^\uFEFF/, ''))); }
   catch { throw new Error('Check config/app.json for a valid Jira email and board URL before using -UseLocalAccount.'); }
   const { prepareLocalCredentials } = await import('../local/packaging-credentials.mjs');
-  await prepareLocalCredentials();
+  await prepareLocalCredentials({ directory: packagingPrivateDirectory(configurationFor(account).storageNamespace) });
 }
 const { configurationId, storageNamespace } = configurationFor(account);
 await rm(app, { recursive: true, force: true }); await mkdir(app, { recursive: true });
@@ -29,6 +30,5 @@ await mkdir(path.join(app,'desktop')); for (const file of ['update-agent.mjs','u
 for (const file of ['package.json','package-lock.json','tsconfig.json','vite.config.ts']) await cp(path.join(root,file),path.join(app,file));
 execFileSync(process.env.ComSpec || 'cmd.exe', ['/d','/s','/c','npm.cmd prune --omit=dev --ignore-scripts --no-audit --no-fund'], { cwd: app, stdio:'inherit' });
 await mkdir(path.join(target,'runtime'),{recursive:true}); await cp(process.execPath,path.join(target,'runtime/node.exe'));
-const logsDirectory = releaseBuild ? undefined : path.join(root, 'logs');
-await writeFile(path.join(target,'Runtime.json'), JSON.stringify({ ...localSettings, configurationId, storageNamespace, appProtocolVersion, helperProtocolVersion, logsDirectory }));
+await writeFile(path.join(target,'Runtime.json'), JSON.stringify({ ...localSettings, configurationId, storageNamespace, appProtocolVersion, helperProtocolVersion }));
 await writeFile(path.join(target,'BuildID.txt'),`${build.version}-${build.commit?.slice(0,12) || 'local'}-${Date.now()}`);

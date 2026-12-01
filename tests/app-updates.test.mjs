@@ -100,6 +100,23 @@ test('private release access is optional, works across restarts when remembered,
   assert.equal(await exists(accessFile), false);
   assert.equal((await restarted.check()).accessRequired, true);
 }));
+test('a browser installer request requires a verified job and is claimed only once', async (t) => {
+  const updater = new AppUpdater({ fetcher: async () => new Response(null, { status: 404 }) });
+  t.mock.method(updater, 'status', () => ({ canInstall: true, installRequest: updater.installRequest }));
+  await assert.rejects(() => updater.requestInstall('unprepared'), /verify the update/);
+  updater.ready = { jobId: 'verified-job', readyVersion: '1.0.29' };
+  await assert.rejects(() => updater.requestInstall('wrong-job'), /verify the update/);
+  assert.equal((await updater.requestInstall('verified-job')).installRequest.phase, 'waiting');
+  assert.deepEqual(updater.claimInstall('wrong-job'), { claimed: false });
+  assert.deepEqual(updater.claimInstall('verified-job'), { claimed: true });
+  assert.deepEqual(updater.claimInstall('verified-job'), { claimed: false });
+  await assert.rejects(() => updater.requestInstall('verified-job'), /already installing/);
+  assert.equal(updater.failInstall('verified-job').installRequest.phase, 'failed');
+
+  updater.fetcher = async () => Response.json({ configId: configurationId });
+  await assert.rejects(() => updater.requestInstall('verified-job'), /standalone browser server/);
+});
+
 test('download redirects cannot leave GitHub HTTPS asset hosts', async () => {
   for (const location of ['http://github.com/app','https://evil.example/app','https://github.com.evil.example/app','https://user:secret@github.com/app','https://127.0.0.1/app']) {
     let calls = 0;await assert.rejects(() => githubFetch('https://github.com/release',{fetcher:async () => {calls++;return new Response(null,{status:302,headers:{location}});}}),/Untrusted/);assert.equal(calls,1);
@@ -110,7 +127,11 @@ test('download redirects cannot leave GitHub HTTPS asset hosts', async () => {
 });
 test('downloads check both length and SHA-256 and remove incomplete packages', async () => scratch(async directory => {
   const body = Buffer.from('verified package'), asset = {size:body.length,sha256:createHash('sha256').update(body).digest('hex')};
-  const good = path.join(directory,'good.zip');await downloadVerified(new Response(body),good,asset);assert.deepEqual(await readFile(good),body);
+  const received = [];
+  const good = path.join(directory,'good.zip');
+  await downloadVerified(new Response(body),good,asset,(bytes) => received.push(bytes));
+  assert.equal(received.at(-1), asset.size);
+  assert.deepEqual(await readFile(good),body);
   for (const [name,payload,descriptor] of [['corrupt','wrong contents',asset],['truncated',body.subarray(0,3),asset],['hash',body,{...asset,sha256:'0'.repeat(64)}]]) {
     const file = path.join(directory,name);await assert.rejects(() => downloadVerified(new Response(payload),file,descriptor));assert.equal(await exists(file),false);
   }

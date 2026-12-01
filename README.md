@@ -155,13 +155,11 @@ For a private release repository, enter a fine-grained GitHub token with **Conte
 - Priority sorting uses High → Medium → Low, oldest-created first within each priority, regardless of due dates and reminders. The same sorting applies in Active, Done, Reminders and Overdue. Days sorting keeps overdue tasks and fired reminders first, then oldest tasks. Drag cards or subtasks to save a manual order on this device; both sort buttons turn off. Click Priority or Days to resume automatic sorting.
 - Set reminders directly in task details. A fired reminder colors the whole task red, including nested subtasks, until you clear the reminder or choose another time. Marking a task Done clears its reminder, including bulk completion and changes synced from Jira. Reopening it does not restore the old reminder. Restarting and ordinary edits leave active reminders intact. Reminders remain listed after firing. Previously saved private notes and updates are preserved. Reminders stay on this device and are preserved during Jira sync. Offline files and queued changes belong to this installation; they do not transfer automatically between computers.
 
-Existing data stays under `~/Library/Application Support/PersonalTaskBoard/data/<configuration>`. The offline workspace, cached files, private credentials and creation receipts live under `PersonalTaskBoard/private/<configuration>`. The macOS app's generated runtime is separate, under `PersonalJiraBoard/runtime`.
+Existing data stays under `~/Library/Application Support/PersonalTaskBoard/data/<configuration>`. The offline workspace, cached files, private credentials and creation receipts live under `PersonalTaskBoard/private/<configuration>`. The macOS app's generated runtime is separate, under `PersonalJiraBoard/runtime`. Windows groups data, credentials, account settings, runtime files, backups and logs under `%LOCALAPPDATA%\PersonalJiraBoard`.
 
 ## Logs
 
-Browser runs from the checkout write to `logs/browser.log` and show the same messages in the terminal. Desktop apps built from the checkout write to `logs/app.log`. Their updater writes to `logs/updates.log`. Each file appends diagnostics across runs.
-
-Downloaded desktop releases use a per-user folder. On macOS it is `~/Library/Application Support/PersonalJiraBoard/logs/`. On Windows it is `%LOCALAPPDATA%\PersonalJiraBoard\logs\`. Local builds also use that folder if the checkout’s `logs/` is unavailable.
+Browser runs on Mac write to `logs/browser.log` in the checkout and show the same messages in the terminal. Mac desktop apps built from the checkout write to `logs/app.log`, and their updater writes to `logs/updates.log`. Downloaded Mac releases use `~/Library/Application Support/PersonalJiraBoard/logs/`. Windows desktop and browser runs use `%LOCALAPPDATA%\PersonalJiraBoard\logs\`.
 
 Git tracks only `logs/.gitignore`. Generated logs stay on your device.
 

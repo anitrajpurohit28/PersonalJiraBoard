@@ -130,17 +130,19 @@ If your work is already synced and you only need the Jira copy, add `-backup` to
 
 ## Data and recovery
 
+Windows stores app data under `%LOCALAPPDATA%\PersonalJiraBoard`. On first start after updating, the app moves the old `PersonalTaskBoard` data and private folders into that location, including data for other saved accounts. It removes the old folder if it is empty. If both locations already contain the same account folder, keep both copies and check `logs\app.log` before choosing which data to use. Quit older desktop and browser instances before starting the updated version.
+
 | Location | Contents |
 | --- | --- |
-| `%LOCALAPPDATA%\PersonalTaskBoard\data\personal-<configuration-id>\` | Local SQLite database, reminders, tag shortcuts/order and cached tasks |
-| `%LOCALAPPDATA%\PersonalTaskBoard\private\personal-<configuration-id>\workspace-v1.json` | Offline Jira snapshot and pending sync queue |
-| `%LOCALAPPDATA%\PersonalTaskBoard\private\personal-<configuration-id>\attachments\` | Cached and pending attachment files |
-| `%LOCALAPPDATA%\PersonalTaskBoard\private\personal-<configuration-id>\credentials.json` | Token, if saved through Connect Jira |
+| `%LOCALAPPDATA%\PersonalJiraBoard\data\personal-<configuration-id>\` | Local SQLite database, reminders, tag shortcuts/order and cached tasks |
+| `%LOCALAPPDATA%\PersonalJiraBoard\private\personal-<configuration-id>\workspace-v1.json` | Offline Jira snapshot and pending sync queue |
+| `%LOCALAPPDATA%\PersonalJiraBoard\private\personal-<configuration-id>\attachments\` | Cached and pending attachment files |
+| `%LOCALAPPDATA%\PersonalJiraBoard\private\personal-<configuration-id>\credentials.json` | Token, if saved through Connect Jira |
 | `%LOCALAPPDATA%\PersonalJiraBoard\account.json` | Email and Jira board URL retained across app updates |
 | `%LOCALAPPDATA%\PersonalJiraBoard\WebView2\` | Desktop browser profile and display preferences |
-| `%LOCALAPPDATA%\PersonalJiraBoard\logs\app.log` | Startup and local service diagnostics for downloaded builds |
+| `%LOCALAPPDATA%\PersonalJiraBoard\logs\app.log` | Startup and local service diagnostics |
 
-Local desktop builds write diagnostics to the checkout’s `logs/app.log` when available. See the [logging paths](../../README.md#logs). The paths above are outside the repository. `config/credentials.json`, database files, and generated output are already Git-ignored.
+Desktop and browser runs write new diagnostics under `%LOCALAPPDATA%\PersonalJiraBoard\logs`. See the [logging paths](../../README.md#logs). The paths above are outside the repository. `config/credentials.json`, database files, and generated output are already Git-ignored.
 
 Connecting to the same Jira board on Windows retrieves synced tasks, subtasks, descriptions, priorities, workflow, comments, attachments, labels and Area assignments. Reminders, manual ordering, tag shortcuts/order, display preferences, and unsynced Mac edits do not transfer through Jira. Each computer maintains its own offline queue. Sync the Mac first before relying on the Windows copy.
 

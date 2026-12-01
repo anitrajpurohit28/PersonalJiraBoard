@@ -4,7 +4,7 @@ import path from 'node:path';
 import { swapApplication, backupUserData } from './update-install.mjs';
 const jobFile = process.argv[2], directory = path.dirname(jobFile);
 const job = JSON.parse(await readFile(jobFile, 'utf8'));
-const saveResult = async value => { const body = JSON.stringify(value); await writeFile(path.join(directory, 'result.json'), body, {mode:0o600}); await writeFile(path.join(directory, '../../last-result.json'), body, {mode:0o600}); };
+const saveResult = async value => { const body = JSON.stringify({ ...value, jobId: job.id }); await writeFile(path.join(directory, 'result.json'), body, {mode:0o600}); await writeFile(path.join(directory, '../../last-result.json'), body, {mode:0o600}); };
 async function log(message) {
   const line = `${new Date().toISOString()} [update ${job.id}] ${message}\n`;
   const logs = process.env.PJB_LOG_DIR;

@@ -1,19 +1,15 @@
 import { storageNamespace } from "./config/settings.mjs";
 import vinext from "vinext";
 import { defineConfig } from "vite";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { appSupport, migrateWindowsStorage, taskStorageDirectory } from "./local/storage-paths.mjs";
 
-const dataRoot = process.platform === "darwin"
-  ? join(homedir(), "Library", "Application Support", "PersonalTaskBoard", "data")
-  : process.platform === "win32"
-    ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "PersonalTaskBoard", "data")
-    : join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "PersonalTaskBoard", "data");
-const dataDirectory = process.env.PERSONAL_TASK_BOARD_DATA_DIR ?? join(dataRoot, storageNamespace);
+const dataDirectory = taskStorageDirectory("data", storageNamespace);
 
 export default defineConfig(async ({ command }) => {
+  if (command === "serve") migrateWindowsStorage(storageNamespace);
   process.env.WRANGLER_WRITE_LOGS ??= "false";
-  process.env.WRANGLER_LOG_PATH ??= "logs/wrangler.log";
+  process.env.WRANGLER_LOG_PATH ??= process.platform === "win32" ? join(appSupport, "logs", "wrangler.log") : "logs/wrangler.log";
   process.env.MINIFLARE_REGISTRY_PATH ??= ".wrangler/registry";
   const nodeDatabase = process.platform === "win32" || process.env.PJB_NODE_DATABASE === "1";
   process.env.PERSONAL_TASK_BOARD_NODE_DATA_DIR = dataDirectory;

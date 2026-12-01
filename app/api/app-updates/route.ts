@@ -1,3 +1,4 @@
+import { localSettings } from "../../../config/local-settings.mjs";
 import { requestJiraHelper } from "../../../lib/jira-helper";
 import { assertLocalMutation, errorResponse } from "../../../lib/local-request";
 export async function GET() {
@@ -7,8 +8,11 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     assertLocalMutation(request);
-    const { action, version, githubToken, remember } = await request.json();
-    if (!["check", "prepare", "forget"].includes(action)) return Response.json({ error: "Invalid update action." }, { status: 400 });
-    return Response.json(await requestJiraHelper(`app-update-${action}`, "POST", action === "check" ? { githubToken, remember } : { version }));
+    const { action, version, githubToken, remember, jobId } = await request.json();
+    if (!["check", "prepare", "forget", "install", "claim", "fail"].includes(action)) return Response.json({ error: "Invalid update action." }, { status: 400 });
+    if (["claim", "fail"].includes(action) && Number(new URL(request.url).port) !== localSettings.desktopPort) {
+      return Response.json({ error: "The desktop host handles the restart." }, { status: 403 });
+    }
+    return Response.json(await requestJiraHelper(`app-update-${action}`, "POST", action === "check" ? { githubToken, remember } : { version, jobId }));
   } catch (error) { return errorResponse(error, "Unable to update. Your tasks are unchanged."); }
 }

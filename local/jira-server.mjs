@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { localSettings } from "../config/settings.mjs";
+import { localSettings, storageNamespace } from "../config/settings.mjs";
+import { migrateWindowsStorage } from "./storage-paths.mjs";
 import { JiraConnection } from "./jira-connection.mjs";
 import { AppUpdater } from "./app-updates.mjs";
 import { MAX_ATTACHMENT_BYTES } from "../lib/jira-fields.mjs";
@@ -35,10 +36,20 @@ export function createJiraHelperServer(broker = new JiraConnection(), updater = 
       const pathname = new URL(request.url, "http://localhost").pathname;
       let result;
       if (request.method === "GET" && pathname === "/api/jira/app-update-status") result = { ...broker.publicStatus(), ...updater.status() };
-      else if (request.method === "POST" && ["/api/jira/app-update-check", "/api/jira/app-update-prepare", "/api/jira/app-update-forget"].includes(pathname)) {
+      else if (request.method === "POST" && ["/api/jira/app-update-check", "/api/jira/app-update-prepare", "/api/jira/app-update-forget",
+        "/api/jira/app-update-install", "/api/jira/app-update-claim", "/api/jira/app-update-fail"].includes(pathname)) {
         if (origin && ![localSettings.desktopPort, localSettings.browserPort].includes(Number(new URL(origin).port))) throw Object.assign(new Error("Updates must come from this board."), { status: 403 });
         const payload = await readJson(request);
-        result = { ...broker.publicStatus(), ...(pathname.endsWith("check") ? await updater.check(payload) : pathname.endsWith("forget") ? await updater.forget() : await updater.prepare(payload.version)) };
+        let update;
+        switch (pathname) {
+          case "/api/jira/app-update-check": update = await updater.check(payload); break;
+          case "/api/jira/app-update-forget": update = await updater.forget(); break;
+          case "/api/jira/app-update-prepare": update = await updater.prepare(payload.version); break;
+          case "/api/jira/app-update-install": update = await updater.requestInstall(payload.jobId); break;
+          case "/api/jira/app-update-claim": update = updater.claimInstall(payload.jobId); break;
+          case "/api/jira/app-update-fail": update = updater.failInstall(payload.jobId); break;
+        }
+        result = { ...broker.publicStatus(), ...update };
       }
       else if (request.method === "GET" && pathname === "/api/jira/status") result = await broker.status();
       else if (request.method === "POST" && pathname === "/api/jira/disconnect") result = broker.disconnect();
@@ -57,6 +68,7 @@ export function createJiraHelperServer(broker = new JiraConnection(), updater = 
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  migrateWindowsStorage(storageNamespace);
   const broker = new JiraConnection();
   const server = createJiraHelperServer(broker);
   server.on("error", (error) => { console.error(`Jira helper: ${error.message}`); process.exitCode = 1; });

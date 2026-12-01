@@ -8,7 +8,8 @@ import build from '../config/build-info.json' with { type: 'json' };
 import { configurationId, storageNamespace, localSettings } from '../config/settings.mjs';
 import { compareVersions, releaseUrl, validateManifest, validateRepository } from '../lib/update-manifest.mjs';
 import { validateArchive } from './update-archive.mjs';
-import { appSupport, updateRoot, accountPath, supportRoot } from './update-paths.mjs';
+import { appSupport, updateRoot, accountPath } from './update-paths.mjs';
+import { taskStorageDirectory } from './storage-paths.mjs';
 import { runUpdateCommand as run, extractUpdateArchive } from './update-process.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const redirectHosts = new Set(['github.com', 'api.github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com']);
@@ -28,13 +29,14 @@ export async function githubFetch(url, { fetcher = fetch, signal = AbortSignal.t
   }
   throw new Error('Too many update redirects.');
 }
-export async function downloadVerified(response, destination, asset) {
+export async function downloadVerified(response, destination, asset, onProgress = () => {}) {
   if (!response.ok || !response.body) throw new Error('The update could not be downloaded.');
   const handle = await open(destination, 'wx', 0o600), hash = createHash('sha256'); let size = 0;
   try {
     for await (const chunk of response.body) {
       size += chunk.length; if (size > asset.size) throw new Error('The update package has an unexpected size.');
       hash.update(chunk); await handle.writeFile(chunk);
+      onProgress(size);
     }
     if (size !== asset.size || hash.digest('hex') !== asset.sha256) throw new Error('Update checksum verification failed. Please download it again.');
   } catch (error) { await handle.close(); await rm(destination, { force: true }); throw error; }
@@ -67,7 +69,8 @@ export class AppUpdater {
     this.fetcher = fetcher; this.current = current; this.repository = validateRepository(repository); this.platform = platform;
     this.releasePage = `https://github.com/${this.repository}/releases`;
     this.accessFile = accessFile; this.githubToken = null; this.githubAccessSaved = false;
-    this.candidate = null; this.preparing = false;
+    this.candidate = null; this.preparing = false; this.progress = null;
+    this.ready = null; this.installRequest = null;
   }
   status() {
     let lastUpdate = null;
@@ -76,6 +79,7 @@ export class AppUpdater {
       lastUpdate, currentVersion: this.current.version, development: this.current.development, platform: this.platform,
       canInstall: Boolean(process.env.PJB_UPDATE_TARGET && process.env.PJB_NATIVE_PID),
       releasePage: this.releasePage, githubAccessSaved: this.githubAccessSaved,
+      progress: this.progress, installRequest: this.installRequest,
       candidate: this.candidate ? { version: this.candidate.version } : null,
     };
   }
@@ -166,18 +170,45 @@ export class AppUpdater {
     this.githubToken = token;
     return this.candidate ? this.status() : { ...this.status(), message: 'You are up to date.' };
   }
+  async requestInstall(jobId) {
+    const ready = this.ready;
+    if (!this.status().canInstall || !ready || jobId !== ready.jobId) throw new Error('Download and verify the update before installing.');
+    if (this.installRequest?.phase === 'installing') throw new Error('An update is already installing.');
+    // Keep the original installer guard against copying a database in use.
+    const browser = await this.fetcher(`http://localhost:${localSettings.browserPort}/api/app-status`, { signal: AbortSignal.timeout(1000) })
+      .then(response => response.ok ? response.json() : null).catch(() => null);
+    if (browser?.configId === configurationId) throw new Error('Save your work and stop the standalone browser server, then install from Personal Jira Board or its browser page on localhost:3120.');
+    if (ready !== this.ready) throw new Error('Download and verify the update before installing.');
+    if (this.installRequest?.phase === 'installing') throw new Error('An update is already installing.');
+    this.installRequest = { ...ready, phase: 'waiting', expiresAt: Date.now() + 120000 };
+    return this.status();
+  }
+  claimInstall(jobId) {
+    const request = this.installRequest;
+    if (!request || request.jobId !== jobId || request.phase !== 'waiting' || request.expiresAt <= Date.now()) return { claimed: false };
+    request.phase = 'installing';
+    return { claimed: true };
+  }
+  failInstall(jobId) {
+    if (this.installRequest?.jobId === jobId && this.installRequest.phase === 'installing') this.installRequest.phase = 'failed';
+    return this.status();
+  }
   async prepare(version) {
     if (this.preparing) throw new Error('An update is already downloading.');
     if (!this.status().canInstall) throw new Error('Open the installed desktop app to install updates.');
     if (!this.candidate || this.candidate.version !== version) throw new Error('Check for updates again before downloading.');
-    this.preparing = true; const id = randomUUID(), directory = path.join(updateRoot, 'jobs', id);
+    if (this.installRequest?.phase === 'installing') throw new Error('An update is already installing.');
+    this.preparing = true; this.ready = null; this.installRequest = null;
+    this.progress = { phase: 'downloading', percent: 0 };
+    const id = randomUUID(), directory = path.join(updateRoot, 'jobs', id);
     try {
       const release = this.candidate, asset = release.platforms[this.platform];
       await mkdir(directory, { recursive: true, mode: 0o700 });
       const archive = path.join(directory, 'package.zip');
       await downloadVerified(await githubFetch(release.downloadUrl, {
         fetcher: this.fetcher, token: release.token, accept: 'application/octet-stream',
-      }), archive, asset);
+      }), archive, asset, (bytes) => { this.progress = { phase: 'downloading', percent: Math.floor(bytes / asset.size * 100) }; });
+      this.progress = { phase: 'verifying' };
       const packageRoot = this.platform.startsWith('darwin-') ? 'Personal Jira Board.app' : 'PersonalJiraBoard';
       await validateArchive(archive, packageRoot);
       const unpack = path.join(directory, 'unpacked'); await mkdir(unpack);
@@ -193,10 +224,12 @@ export class AppUpdater {
       for (const file of ['update-agent.mjs', 'update-install.mjs']) await cp(path.join(root, 'desktop', file), path.join(directory, file));
       const node = path.join(directory, process.platform === 'win32' ? 'node.exe' : 'node'); await cp(process.execPath, node); await chmod(node, 0o700);
       const backupDirectory = path.join(appSupport, 'backups', `update-${release.version}-${id}`);
-      const job = { id, target: process.env.PJB_UPDATE_TARGET, parentPid: Number(process.env.PJB_NATIVE_PID), incoming, version: release.version, appProtocolVersion: runtime.appProtocolVersion, helperProtocolVersion: runtime.helperProtocolVersion, configId: configurationId, boardPort: localSettings.desktopPort, helperPort: localSettings.helperPort, browserPort: localSettings.browserPort, servicePorts: [localSettings.desktopPort, localSettings.helperPort], backupDirectory, backupPaths: { data: path.join(supportRoot, 'PersonalTaskBoard/data', storageNamespace), private: path.join(supportRoot, 'PersonalTaskBoard/private', storageNamespace), account: accountPath } };
+      const job = { id, target: process.env.PJB_UPDATE_TARGET, parentPid: Number(process.env.PJB_NATIVE_PID), incoming, version: release.version, appProtocolVersion: runtime.appProtocolVersion, helperProtocolVersion: runtime.helperProtocolVersion, configId: configurationId, boardPort: localSettings.desktopPort, helperPort: localSettings.helperPort, browserPort: localSettings.browserPort, servicePorts: [localSettings.desktopPort, localSettings.helperPort], backupDirectory, backupPaths: { data: taskStorageDirectory('data', storageNamespace), private: taskStorageDirectory('private', storageNamespace), account: accountPath } };
       await writeFile(path.join(directory, 'job.json'), JSON.stringify(job), { mode: 0o600 });
-      await rm(archive); return { ...this.status(), jobId: id, readyVersion: release.version };
+      await rm(archive);
+      this.ready = { jobId: id, readyVersion: release.version };
+      return { ...this.status(), ...this.ready, progress: null };
     } catch (error) { await rm(directory, { recursive: true, force: true }); throw error; }
-    finally { this.preparing = false; }
+    finally { this.preparing = false; this.progress = null; }
   }
 }

@@ -3,11 +3,12 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { localSettings } from "../config/local-settings.mjs";
+import { appSupport } from "../local/storage-paths.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const production = process.argv.includes("--production");
 const port = Number(process.env.PORT || localSettings.browserPort);
-const logsDirectory = path.join(project, "logs");
+const logsDirectory = path.join(process.platform === "win32" ? appSupport : project, "logs");
 const logFile = path.join(logsDirectory, "browser.log");
 const children = new Set();
 let logging = true;
@@ -60,7 +61,7 @@ catch { /* Keep running with terminal output if file logging is unavailable. */ 
 logTo(process.stdout, `[${new Date().toISOString()}] Starting browser dashboard.\n`);
 
 try {
-  const { configurationId, helperBaseUrl, helperProtocolVersion } = await import("../config/settings.mjs");
+  const { configurationId, helperBaseUrl, helperProtocolVersion, appProtocolVersion } = await import("../config/settings.mjs");
   if (production) {
     // Build with the two settings supplied before startup, then run the worker runtime.
     const builder = launch("../node_modules/vinext/dist/cli.js", ["build"]);
@@ -70,6 +71,13 @@ try {
   }
   const existing = await fetch(`${helperBaseUrl}/api/jira/status`, { signal: AbortSignal.timeout(1000) }).then((response) => response.json()).catch(() => null);
   if (existing && (existing.configId !== configurationId || existing.protocolVersion !== helperProtocolVersion)) throw new Error("An older or different Jira service is running. Close the other task-board app before starting this one.");
+  if (process.platform === "win32") {
+    const desktop = await fetch(`http://localhost:${localSettings.desktopPort}/api/app-status`, { signal: AbortSignal.timeout(1000) })
+      .then((response) => response.json()).catch(() => null);
+    if (desktop && (desktop.configId !== configurationId || desktop.appProtocolVersion !== appProtocolVersion)) {
+      throw new Error("An older or different desktop board is running. Close it before starting the browser board.");
+    }
+  }
   if (!existing) start("../local/jira-server.mjs");
   if (production) start("../node_modules/vite/bin/vite.js", ["preview", "--port", String(port), "--strictPort"]);
   else start("../node_modules/vinext/dist/cli.js", ["dev", "--port", String(port)]);

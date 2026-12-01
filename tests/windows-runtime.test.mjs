@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
+import { migrateWindowsStorage } from '../local/storage-paths.mjs';
 import { openNodeD1, databasePath } from '../local/node-d1.mjs';
 import { runUpdateCommand, extractUpdateArchive } from '../local/update-process.mjs';
 
@@ -31,6 +32,52 @@ test('Node SQLite retains D1 query semantics, rolls back failed batches and reop
   db.close();db=openNodeD1(file);assert.equal((await db.prepare('SELECT * FROM tasks').all()).results.length,1);
  } finally {db.close();rmSync(directory,{recursive:true,force:true});}
 });
+test("Windows migrates all account databases, sidecars, and private data into one folder", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "pjb-storage-"));
+  const previous = path.join(root, "PersonalTaskBoard");
+  const current = path.join(root, "PersonalJiraBoard");
+  const files = {
+    "data/personal-one/native/tasks.sqlite": "task database",
+    "data/personal-one/native/tasks.sqlite-wal": "pending writes",
+    "data/personal-one/native/tasks.sqlite-shm": "shared memory",
+    "data/personal-two/v3/d1/legacy.sqlite": "older database",
+    "private/personal-one/credentials.json": "saved token",
+    "private/personal-one/workspace-v1.json": "offline queue",
+    "private/personal-two/attachments/file": "attachment",
+  };
+  try {
+    mkdirSync(path.join(current, "data/personal-three"), { recursive: true });
+    writeFileSync(path.join(current, "account.json"), "account settings");
+    for (const [file, content] of Object.entries(files)) {
+      const target = path.join(previous, file);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    }
+    const options = { root, platform: "win32", overrides: {} };
+    migrateWindowsStorage("personal-one", options);
+    migrateWindowsStorage("personal-one", options);
+    assert.equal(existsSync(previous), false);
+    assert.equal(readFileSync(path.join(current, "account.json"), "utf8"), "account settings");
+    assert.ok(existsSync(path.join(current, "data/personal-three")));
+    for (const [file, content] of Object.entries(files)) assert.equal(readFileSync(path.join(current, file), "utf8"), content);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("Windows keeps both copies if the selected account is already present in both roots", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "pjb-storage-conflict-"));
+  const previous = path.join(root, "PersonalTaskBoard/data/personal-one");
+  const current = path.join(root, "PersonalJiraBoard/data/personal-one");
+  try {
+    for (const [directory, content] of [[previous, "legacy"], [current, "current"]]) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, "tasks.sqlite"), content);
+    }
+    assert.throws(() => migrateWindowsStorage("personal-one", { root, platform: "win32", overrides: {} }), /Both Windows storage folders/);
+    assert.equal(readFileSync(path.join(previous, "tasks.sqlite"), "utf8"), "legacy");
+    assert.equal(readFileSync(path.join(current, "tasks.sqlite"), "utf8"), "current");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('Windows ignores Miniflare bookkeeping and reuses the existing task database', async () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'pjb-db-path-'));
   const legacy = path.join(directory, 'v3/d1/miniflare-D1DatabaseObject');
