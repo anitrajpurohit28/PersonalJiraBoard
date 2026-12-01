@@ -69,12 +69,12 @@ export function groupBoardTasks(tasks: Task[]): TaskGroup[] {
 }
 export function filterTaskGroups(groups: TaskGroup[], filters: BoardFilters, today = localDay()): TaskGroup[] {
   const selectedTags = [...new Set(filters.tagIds || [])];
+  const statusView = filters.view === "active" || filters.view === "done";
   return groups.flatMap((group) => {
     const owner = group.parent || group.children[0];
-    if (filters.areaId !== undefined && (owner?.areaId || null) !== (filters.areaId || null)) return [];
+    if (statusView && filters.areaId !== undefined && (owner?.areaId || null) !== (filters.areaId || null)) return [];
     const members = [...(group.parent ? [group.parent] : []), ...group.children];
     // A completed child stays with its parent, until that parent is completed.
-    const statusView = filters.view === "active" || filters.view === "done";
     if (statusView && group.parent && group.parent.archived !== (filters.view === "done")) return [];
     const matchesView = (task: Task) => {
       if (filters.view === "today") return Boolean(taskTodayReason(task, today));

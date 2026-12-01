@@ -19,9 +19,9 @@ test("Today lists each planned, due, overdue, or fired task once and keeps a mat
     task(9, { areaId: "work", scheduledFor: today, dueDate: "2026-12-02" }),
     task(10, { areaId: "work", scheduledFor: "2026-11-29" }),
   ];
-  const view = filters({ view: "today", areaId: "work" });
+  const view = filters({ view: "today" });
   const groups = sortTodayGroups(filterTaskGroups(groupBoardTasks(rows), view, today), "priority", today);
-  assert.deepEqual(groups.flatMap((group) => group.matches.map((row) => row.id)), [2, 5, 4, 9]);
+  assert.deepEqual(groups.flatMap((group) => group.matches.map((row) => row.id)), [2, 5, 4, 7, 9]);
   assert.equal(groups[0].parent.id, 1);
   assert.equal(taskTodayReason(rows[1], today), "Reminder fired");
   assert.equal(taskTodayReason(rows[3], today), "Due today");
@@ -29,7 +29,6 @@ test("Today lists each planned, due, overdue, or fired task once and keeps a mat
   assert.equal(taskTodayReason(rows[8], today), "Planned for today");
   assert.equal(taskTodayReason(rows[8], "2026-12-01"), "");
   assert.equal(rows[8].dueDate, "2026-12-02");
-  assert.deepEqual(filterTaskGroups(groupBoardTasks(rows), { ...view, areaId: "personal" }, today).flatMap((group) => group.matches.map((row) => row.id)), [7]);
 });
 
 test("subtasks and other Jira child issues appear once, inside their parent group", () => {
@@ -420,23 +419,33 @@ test("multiple tags combine with search, priority and attention views while reta
 });
 
 
-test("areas are exclusive across Active, Done, search, tags, Reminders and Overdue", () => {
+test("Active and Done use the selected area while Today, Reminders and Overdue span all areas", () => {
   const work = { id: "work-tag", name: "Work" };
+  const timing = { dueDate: "2026-10-01", notifyAt: "2026-10-01T10:00:00Z" };
   const groups = groupBoardTasks([
-    task(1, { title: "Shared search", areaId: "work", tags: [work], dueDate: "2026-10-01", notifyAt: "2026-10-01T10:00:00Z" }),
-    task(2, { title: "Shared search", areaId: "personal", tags: [work], dueDate: "2026-10-01", notifyAt: "2026-10-01T10:00:00Z" }),
-    task(3, { title: "Shared search", areaId: null, tags: [work] }),
-    task(4, { title: "Shared search", areaId: "work", tags: [work], archived: true }),
+    task(1, { title: "Shared search", areaId: "work", tags: [work], ...timing }),
+    task(2, { title: "Shared search", areaId: "personal", tags: [work], ...timing }),
+    task(3, { title: "Shared search", areaId: null, tags: [work], ...timing }),
+    task(4, { title: "Shared search", areaId: "work", tags: [work], ...timing, archived: true }),
     task(5, { title: "Shared search", areaId: "personal", tags: [work], archived: true }),
+    task(6, { title: "Other task", areaId: "personal", tags: [work], ...timing }),
+    task(7, { title: "Shared search", areaId: "personal", ...timing }),
   ]);
-  for (const view of ["active", "reminders", "overdue"]) {
-    const selected = filterTaskGroups(groups, filters({ view, areaId: "work", query: "shared", tagIds: ["work-tag"] }), "2026-10-20");
-    assert.deepEqual(selected.flatMap((group) => group.matches.map((row) => row.id)), [1]);
+  const matchIds = (view, areaId) => filterTaskGroups(groups, filters({ view, areaId, query: "shared", tagIds: ["work-tag"] }), "2026-10-20")
+    .flatMap((group) => group.matches.map((row) => row.id));
+
+  assert.deepEqual(matchIds("active", "work"), [1]);
+  assert.deepEqual(matchIds("active", "personal"), [2]);
+  assert.deepEqual(matchIds("active", ""), [3]);
+  assert.deepEqual(matchIds("active", null), [3]);
+  assert.deepEqual(matchIds("active", "learn"), []);
+  assert.deepEqual(matchIds("done", "work"), [4]);
+  assert.deepEqual(matchIds("done", "personal"), [5]);
+  for (const view of ["today", "reminders", "overdue"]) {
+    for (const areaId of ["work", "personal", "learn", ""]) {
+      assert.deepEqual(matchIds(view, areaId), [1, 2, 3]);
+    }
   }
-  assert.deepEqual(filterTaskGroups(groups, filters({ view: "done", areaId: "work" })).map((group) => group.parent.id), [4]);
-  assert.deepEqual(filterTaskGroups(groups, filters({ areaId: null })).map((group) => group.parent.id), [3]);
-  assert.deepEqual(filterTaskGroups(groups, filters({ areaId: "" })).map((group) => group.parent.id), [3]);
-  assert.equal(filterTaskGroups(groups, filters({ areaId: "learn" })).length, 0);
 });
 
 test("a parent and its subtasks stay in one area, including completed and matching child context", () => {

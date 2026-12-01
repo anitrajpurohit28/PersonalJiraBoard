@@ -5,7 +5,6 @@ import type { TaskTag } from "../../lib/task-tags";
 
 export function TagFilters({ tags, selected, onToggle, onClear }: { tags: TaskTag[]; selected: string[]; onToggle: (id: string) => void; onClear: () => void }) {
   const helpId = useId();
-  const stacks = Array.from({ length: Math.ceil(tags.length / 2) }, (_, index) => tags.slice(index * 2, index * 2 + 2));
   return <section className="toolbar-tags" aria-label="Filter by tags">
     <div className="tag-filter-heading">
       <span className="toolbar-label">Tags</span>
@@ -13,11 +12,9 @@ export function TagFilters({ tags, selected, onToggle, onClear }: { tags: TaskTa
       {selected.length ? <span className="tag-filter-count">{selected.length} selected</span> : null}
     </div>
     <div className="tag-filters" role="group" aria-label="Task tag filters" aria-describedby={helpId}>
-      {stacks.map((stack) => <div className="tag-filter-stack" key={stack[0].id}>
-        {stack.map((tag) => <button type="button" key={tag.id} aria-pressed={selected.includes(tag.id)} onClick={() => onToggle(tag.id)} title={tag.name}>
-          <span className="tag-filter-name">{tag.name}</span>
-        </button>)}
-      </div>)}
+      {tags.map((tag) => <button type="button" key={tag.id} aria-pressed={selected.includes(tag.id)} onClick={() => onToggle(tag.id)} title={tag.name}>
+        <span className="tag-filter-name">{tag.name}</span>
+      </button>)}
     </div>
     <span className="sr-only" id={helpId}>Show tasks that have every selected tag. All selected tags must be on the same task or subtask. Select All to clear the tag filters.</span>
   </section>;

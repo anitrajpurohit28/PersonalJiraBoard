@@ -216,7 +216,8 @@ export default function PersonalBoard() {
     : sortTaskGroups(view === "active" ? activeGroups : view === "done" ? doneGroups : filterTaskGroups(allGroups, { ...filters, view }, today), sort, today);
   const areaCounts = pendingAreaCounts(tasks);
   const collapseKey = (group: TaskGroup) => group.parent ? String(group.parent.id) : group.key;
-  const filterSubtasks = view === "today" || tagIds.length > 0;
+  const areaView = view === "active" || view === "done";
+  const filterSubtasks = !areaView || tagIds.length > 0;
   const collapsibleGroups = groups.filter((group) => group.children.some((child) => !filterSubtasks || group.matches.some((match) => match.id === child.id)));
   const allSubtasksCollapsed = collapsibleGroups.length > 0 && collapsibleGroups.every((group) => collapsedSubtasks.has(collapseKey(group)));
   const visible = groups.flatMap((group) => selectableGroupTasks(group, expandedCompletedSubtasks.has(collapseKey(group)) && !collapsedSubtasks.has(collapseKey(group))));
@@ -229,9 +230,8 @@ export default function PersonalBoard() {
   useEffect(() => { if (selectAll.current) selectAll.current.indeterminate = checkedVisible.length > 0 && !allChecked; }, [checkedVisible.length, allChecked]);
   const selected = tasks.find((task) => task.id === selectedId);
   const currentAreaName = areas.find((area) => area.id === areaId)?.name || "Unassigned";
-  const areaTasks = tasks.filter((task) => (task.areaId || "") === areaId);
-  const reminderCount = areaTasks.filter((task) => !task.archived && task.notifyAt).length;
-  const overdueCount = areaTasks.filter((task) => isTaskOverdue(task, today)).length;
+  const reminderCount = tasks.filter((task) => !task.archived && task.notifyAt).length;
+  const overdueCount = tasks.filter((task) => isTaskOverdue(task, today)).length;
   function resetFilters() { setQuery(""); setPriority("all"); setSource("all"); setTagIds([]); setSort("priority"); }
   const connecting = session?.phase === "connecting";
   const available = Boolean(session?.connected || session?.availableOffline);
@@ -285,7 +285,8 @@ export default function PersonalBoard() {
   }
 
   function chooseArea(id: string) {
-    setAreaId(id); setQuery(""); setTagIds([]); setPriority("all"); setSource("all"); setChecked(new Set());
+    setAreaId(id);
+    if (areaView) { setQuery(""); setTagIds([]); setPriority("all"); setSource("all"); setChecked(new Set()); }
     try { localStorage.setItem(`${storageNamespace}-area`, id); } catch { /* Preferences are optional. */ }
   }
   async function reorderAreas(ids:string[]){
@@ -468,35 +469,29 @@ export default function PersonalBoard() {
         <div className="board-area-bar">
           <AreaSwitcher onReorder={reorderAreas} saving={areaOrderSaving} areas={areas} counts={areaCounts} managed={areaSync?.managed} value={areaId} onChange={chooseArea} onManage={() => setShowAreas(true)} />
         </div>
+        <ThemeToggle />
       </header>
 
       <div className="board-layout">
         <aside className="board-sidebar" aria-label="Board sidebar">
           <nav className="board-tools" aria-label="Board tools">
-            <div className="sidebar-group sidebar-actions" role="group" aria-label="Task actions">
-              <button type="button" className="primary sidebar-create" disabled={!available || busy} title={!available ? "Connect Jira once to cache your task fields" : "Create a task, online or offline"} onClick={() => { setError(""); setParentTaskId(null); setShowNew(true); }}>
-                <span className="sidebar-plus" aria-hidden="true">+</span> New task
-              </button>
-              <button type="button" className={`connection ${syncStatus.tone}`} aria-haspopup="dialog" aria-label={`Jira sync · ${syncStatus.label}`} aria-busy={syncing || connecting || connectingBusy} title="Open Jira sync details" disabled={session === null} onClick={() => { if (!available && session?.phase === "disconnected") reconnect(); else setQueueTarget(""); }}>
-                <span className="sidebar-sync-dot" aria-hidden="true" />
-                <span className="sidebar-sync-label">Jira sync <small aria-live="polite">{syncStatus.label}</small></span>
-              </button>
-            </div>
-
-            <div className="sidebar-group sidebar-views" role="group" aria-label="Task views">
-              <button type="button" aria-pressed={view === "today"} onClick={() => setView("today")} title="Fired reminders, overdue tasks, and tasks due or planned for today. Main tasks – subtasks.">Today <span className="sidebar-count">{taskCountLabel(todayCount)}</span></button>
+            <button type="button" className="primary sidebar-create" disabled={!available || busy} title={!available ? "Connect Jira once to cache your task fields" : "Create a task, online or offline"} onClick={() => { setError(""); setParentTaskId(null); setShowNew(true); }}>
+              <span className="sidebar-plus" aria-hidden="true">+</span> New task
+            </button>
+            <button type="button" className="view-filter" aria-pressed={view === "today"} onClick={() => setView("today")} title="Fired reminders, overdue tasks, and tasks due or planned for today across all areas. Main tasks – subtasks.">Today <span className="sidebar-count">{taskCountLabel(todayCount)}</span></button>
+            <div className="sidebar-views" role="group" aria-label="Task views for the selected area">
               <button type="button" aria-pressed={view === "active"} onClick={() => setView("active")} title="Main tasks – subtasks">Active <span className="sidebar-count">{taskCountLabel(activeCount)}</span></button>
               <button type="button" aria-pressed={view === "done"} onClick={() => setView("done")} title="Main tasks – subtasks">Done <span className="sidebar-count">{taskCountLabel(doneCount)}</span></button>
             </div>
-
-            <div className="sidebar-group sidebar-utilities" role="group" aria-label="Board settings and filters">
-              <ThemeToggle />
-              <button type="button" className="view-filter" aria-pressed={view === "reminders"} onClick={() => { resetFilters(); setView(view === "reminders" ? "active" : "reminders"); }} title="Show tasks with a reminder in this area">Reminders <span className="sidebar-count">({reminderCount})</span></button>
-              <button type="button" className="view-filter" aria-pressed={view === "overdue"} onClick={() => { resetFilters(); setView(view === "overdue" ? "active" : "overdue"); }} title="Show overdue tasks in this area">Overdue <span className="sidebar-count">({overdueCount})</span></button>
-              <button type="button" onClick={toggleDetailPosition} aria-label={`Open task details in ${detailPosition === "right" ? "the center" : "the right side"}`} title="Remembered on this device">Details: {detailPosition === "right" ? "Right" : "Center"}</button>
-              <button type="button" onClick={() => setShowTags(true)}>Tags</button>
-              <AppUpdates />
-            </div>
+            <button type="button" className="view-filter" aria-pressed={view === "reminders"} onClick={() => { resetFilters(); setView(view === "reminders" ? "active" : "reminders"); }} title="Show tasks with reminders across all areas">Reminders <span className="sidebar-count">({reminderCount})</span></button>
+            <button type="button" className="view-filter" aria-pressed={view === "overdue"} onClick={() => { resetFilters(); setView(view === "overdue" ? "active" : "overdue"); }} title="Show overdue tasks across all areas">Overdue <span className="sidebar-count">({overdueCount})</span></button>
+            <button type="button" onClick={toggleDetailPosition} aria-label={`Open task details in ${detailPosition === "right" ? "the center" : "the right side"}`} title="Remembered on this device">Details: {detailPosition === "right" ? "Right" : "Center"}</button>
+            <button type="button" onClick={() => setShowTags(true)}>Tags</button>
+            <button type="button" className={`connection ${syncStatus.tone}`} aria-haspopup="dialog" aria-label={`Jira sync · ${syncStatus.label}`} aria-busy={syncing || connecting || connectingBusy} title="Open Jira sync details" disabled={session === null} onClick={() => { if (!available && session?.phase === "disconnected") reconnect(); else setQueueTarget(""); }}>
+              <span className="sidebar-sync-dot" aria-hidden="true" />
+              <span className="sidebar-sync-label">Jira sync <small aria-live="polite">{syncStatus.label}</small></span>
+            </button>
+            <AppUpdates />
           </nav>
         </aside>
 
@@ -514,7 +509,7 @@ export default function PersonalBoard() {
             <div className="toolbar-priority"><ChoiceButtons compact label="Priority" order={["All", ...uiSettings.priorityOrder]} value={priority} onChange={setPriority} options={[{ id: "all", name: "All" }, { id: "high", name: "High" }, { id: "3", name: "Medium" }, { id: "4", name: "Low" }]} /></div>
           </section>
 
-          {view === "reminders" || view === "overdue" ? <div className="notice filtered-view"><span>{view === "overdue" ? `Unfinished overdue tasks in ${currentAreaName}` : `Tasks with reminders in ${currentAreaName}`} · using the selected sort. Parent tasks and subtasks stay together.</span>{view === "reminders" ? <button onClick={() => void enableNotifications()}>Enable desktop notifications</button> : null}<button onClick={() => setView("active")}>Back to Active</button></div> : null}
+          {view === "reminders" || view === "overdue" ? <div className="notice filtered-view"><span>{view === "overdue" ? "Unfinished overdue tasks across all areas" : "Tasks with reminders across all areas"} · using the selected sort. Parent tasks and subtasks stay together.</span>{view === "reminders" ? <button onClick={() => void enableNotifications()}>Enable desktop notifications</button> : null}<button onClick={() => setView("active")}>Back to Active</button></div> : null}
           {!available && session?.message ? <p className="notice" role="status">{session.message}</p> : null}
           {error ? <div className="notice error" role="alert"><span>{error}</span><button onClick={() => setError("")}>Dismiss</button></div> : null}
           {message ? <div className="notice" role="status"><span>{message}</span><button onClick={() => setMessage("")}>Dismiss</button></div> : null}
@@ -528,7 +523,7 @@ export default function PersonalBoard() {
             <details className="search-help"><summary>Search help</summary><p id="search-help">Search by title, key, description, labels, notes, cached comments, or subtasks. Combine words, use &quot;exact phrases&quot; or -exclude. Filters: key:KAN2, tag:work, priority:high, status:&quot;In Progress&quot;, label:home, comment:&quot;follow up&quot;, due:overdue, has:comments, is:subtask. Cmd/Ctrl+F or / focuses search; Esc clears it.</p></details>
           </section>
 
-          {!loading && !groups.length ? <p className="empty-state" role="status">{query || priority !== "all" || tagIds.length ? "No tasks match your search or filters. Try clearing them or switching Active / Done." : view === "overdue" ? "No overdue tasks." : view === "reminders" ? "No tasks have reminders set. Add a reminder in task details." : view === "done" ? "No completed tasks." : view === "today" ? `Nothing planned, due, or waiting for attention today in ${currentAreaName}.` : `No active tasks in ${currentAreaName}.`}</p> : null}
+          {!loading && !groups.length ? <p className="empty-state" role="status">{query || priority !== "all" || tagIds.length ? "No tasks match your search or filters. Try clearing them or switching Active / Done." : view === "overdue" ? "No overdue tasks." : view === "reminders" ? "No tasks have reminders set. Add a reminder in task details." : view === "done" ? "No completed tasks." : view === "today" ? "Nothing planned, due, or waiting for attention today across all areas." : `No active tasks in ${currentAreaName}.`}</p> : null}
           {loading ? <p className="empty-state" role="status">Loading tasks…</p> : view === "active" ? <section className="task-board" aria-label="Active tasks">{displayColumns.map((column) => {
             const rows = groups.filter((group) => inColumn(group, column));
             return <section className="task-column" key={column.id} onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; }} onDrop={(event) => { event.preventDefault(); void drop(column); }}>
