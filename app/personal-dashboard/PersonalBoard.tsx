@@ -503,7 +503,6 @@ export default function PersonalBoard() {
         <div className="board-content">
           <section className={`board-controls${tags.length ? " has-tags" : ""}`} aria-label="Board controls">
             <div className="toolbar-search">
-              <label className="toolbar-label" htmlFor="board-search">Search</label>
               <div className="board-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" /><path d="m13 13 4 4" /></svg><input id="board-search" ref={searchInput} type="search" className="search" placeholder="Search tasks…" aria-label="Search tasks" aria-describedby="search-help" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setQuery(""); } }} />{query ? <button type="button" aria-label="Clear search" title="Clear search (Esc)" onClick={() => { setQuery(""); searchInput.current?.focus(); }}>×</button> : null}</div>
               {tasks.some((task) => task.source === "manual") ? <div className="segmented task-sources" aria-label="Task source">
                 {([['all', 'All tasks'], ['jira', 'Jira'], ['manual', 'Local']] as const).map(([id, label]) => <button key={id} aria-pressed={source === id} onClick={() => setSource(id)}>{label}</button>)}

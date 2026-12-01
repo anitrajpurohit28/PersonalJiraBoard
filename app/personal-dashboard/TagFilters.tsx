@@ -8,8 +8,9 @@ export function TagFilters({ tags, selected, onToggle, onClear }: { tags: TaskTa
   const stacks = Array.from({ length: Math.ceil(tags.length / 2) }, (_, index) => tags.slice(index * 2, index * 2 + 2));
   return <section className="toolbar-tags" aria-label="Filter by tags">
     <div className="tag-filter-heading">
-      <span className="toolbar-label">Tags{selected.length ? <span className="tag-filter-count">{selected.length} selected</span> : null}</span>
+      <span className="toolbar-label">Tags</span>
       <button type="button" className="tag-filter-reset" aria-pressed={!selected.length} onClick={onClear} title="Clear tag filters and show all tags">All</button>
+      {selected.length ? <span className="tag-filter-count">{selected.length} selected</span> : null}
     </div>
     <div className="tag-filters" role="group" aria-label="Task tag filters" aria-describedby={helpId}>
       {stacks.map((stack) => <div className="tag-filter-stack" key={stack[0].id}>
