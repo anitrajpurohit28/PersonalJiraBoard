@@ -455,7 +455,8 @@ export default function PersonalBoard() {
     setTaskMenu({ taskId: task.id, x: event.clientX || bounds.left + 20, y: event.clientY || bounds.top + 20, origin: event.target instanceof HTMLElement ? event.target : event.currentTarget });
   }
   const menuTask = taskMenu ? tasks.find((task) => task.id === taskMenu.taskId) : undefined;
-  const renderListGroup = (group: TaskGroup) => <TaskGroupCard key={group.key} group={group} onContextMenu={openTaskMenu} onSyncAttention={(task) => setQueueTarget(task.jiraKey)} filterSubtasks={filterSubtasks} today={view === "today" ? today : undefined} onTagFilter={toggleTagFilter} completedSubtasksExpanded={expandedCompletedSubtasks.has(collapseKey(group))} onToggleCompletedSubtasks={() => toggleCompletedSubtasks(collapseKey(group))} subtasksCollapsed={collapsedSubtasks.has(collapseKey(group))} onToggleSubtasks={() => setSubtasksCollapsed([collapseKey(group)], !collapsedSubtasks.has(collapseKey(group)))} checked={checked} selectedId={selectedId} disabled={busy} onToggle={toggle} onOpen={(id) => { setError(""); setSelectedId(id); }} onMove={(task) => void move(task, task.archived ? "restore" : "done")} />;
+  const todayAreaNames = view === "today" ? new Map(areas.map((area) => [area.id, area.name])) : undefined;
+  const renderListGroup = (group: TaskGroup) => <TaskGroupCard key={group.key} group={group} onContextMenu={openTaskMenu} onSyncAttention={(task) => setQueueTarget(task.jiraKey)} filterSubtasks={filterSubtasks} today={view === "today" ? today : undefined} todayAreaNames={todayAreaNames} onTagFilter={toggleTagFilter} completedSubtasksExpanded={expandedCompletedSubtasks.has(collapseKey(group))} onToggleCompletedSubtasks={() => toggleCompletedSubtasks(collapseKey(group))} subtasksCollapsed={collapsedSubtasks.has(collapseKey(group))} onToggleSubtasks={() => setSubtasksCollapsed([collapseKey(group)], !collapsedSubtasks.has(collapseKey(group)))} checked={checked} selectedId={selectedId} disabled={busy} onToggle={toggle} onOpen={(id) => { setError(""); setSelectedId(id); }} onMove={(task) => void move(task, task.archived ? "restore" : "done")} />;
   return (
     <main className="personal-app">
       <header className="board-header">
@@ -467,9 +468,8 @@ export default function PersonalBoard() {
           </div>
         </div>
         <div className="board-area-bar">
-          <AreaSwitcher onReorder={reorderAreas} saving={areaOrderSaving} areas={areas} counts={areaCounts} managed={areaSync?.managed} value={areaId} onChange={chooseArea} onManage={() => setShowAreas(true)} />
+          <AreaSwitcher onReorder={reorderAreas} saving={areaOrderSaving} areas={areas} counts={areaCounts} managed={areaSync?.managed} value={areaView ? areaId : null} onChange={chooseArea} onManage={() => setShowAreas(true)} />
         </div>
-        <ThemeToggle />
       </header>
 
       <div className="board-layout">
@@ -486,6 +486,7 @@ export default function PersonalBoard() {
             <button type="button" className="view-filter" aria-pressed={view === "reminders"} onClick={() => { resetFilters(); setView(view === "reminders" ? "active" : "reminders"); }} title="Show tasks with reminders across all areas">Reminders <span className="sidebar-count">({reminderCount})</span></button>
             <button type="button" className="view-filter" aria-pressed={view === "overdue"} onClick={() => { resetFilters(); setView(view === "overdue" ? "active" : "overdue"); }} title="Show overdue tasks across all areas">Overdue <span className="sidebar-count">({overdueCount})</span></button>
             <button type="button" onClick={toggleDetailPosition} aria-label={`Open task details in ${detailPosition === "right" ? "the center" : "the right side"}`} title="Remembered on this device">Details: {detailPosition === "right" ? "Right" : "Center"}</button>
+            <ThemeToggle />
             <button type="button" onClick={() => setShowTags(true)}>Tags</button>
             <button type="button" className={`connection ${syncStatus.tone}`} aria-haspopup="dialog" aria-label={`Jira sync · ${syncStatus.label}`} aria-busy={syncing || connecting || connectingBusy} title="Open Jira sync details" disabled={session === null} onClick={() => { if (!available && session?.phase === "disconnected") reconnect(); else setQueueTarget(""); }}>
               <span className="sidebar-sync-dot" aria-hidden="true" />

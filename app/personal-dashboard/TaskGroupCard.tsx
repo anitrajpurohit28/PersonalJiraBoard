@@ -17,11 +17,11 @@ function TaskAgeBadge({ task, compact = false }: { task: Task; compact?: boolean
   return <span className={`task-age task-age-${band}${compact ? " task-age-compact" : ""}`} title={`${label} · ${new Date(taskCreationTime(task)!).toLocaleString()}`} aria-label={label}>{days}</span>;
 }
 
-export function TaskGroupCard({ group, filterSubtasks = false, today, checked, selectedId, disabled, onToggle, onOpen, onMove, onDragStart, onDragEnd, onDrop, onSubtaskDrop, subtasksCollapsed, onToggleSubtasks, onTagFilter, completedSubtasksExpanded, onToggleCompletedSubtasks, onContextMenu, onSyncAttention }: {
+export function TaskGroupCard({ group, filterSubtasks = false, today, todayAreaNames, checked, selectedId, disabled, onToggle, onOpen, onMove, onDragStart, onDragEnd, onDrop, onSubtaskDrop, subtasksCollapsed, onToggleSubtasks, onTagFilter, completedSubtasksExpanded, onToggleCompletedSubtasks, onContextMenu, onSyncAttention }: {
   onContextMenu?: (task: Task, event: React.MouseEvent<HTMLElement>) => void;
   onTagFilter: (id: string) => void;
   onSyncAttention: (task: Task) => void;
-  group: TaskGroup; filterSubtasks?: boolean; today?: string; checked: Set<number>; disabled: boolean; onToggle: (id: number) => void; onOpen: (id: number) => void; onMove: (task: Task) => void;
+  group: TaskGroup; filterSubtasks?: boolean; today?: string; todayAreaNames?: ReadonlyMap<string, string>; checked: Set<number>; disabled: boolean; onToggle: (id: number) => void; onOpen: (id: number) => void; onMove: (task: Task) => void;
   selectedId: number | null; completedSubtasksExpanded: boolean; onToggleCompletedSubtasks: () => void; subtasksCollapsed: boolean; onToggleSubtasks: () => void;
   onDragStart?: (id: number) => void; onDragEnd?: () => void; onDrop?: (event: React.DragEvent<HTMLElement>) => void; onSubtaskDrop?: (before?: number) => boolean;
 }) {
@@ -36,6 +36,9 @@ export function TaskGroupCard({ group, filterSubtasks = false, today, checked, s
   const reminderFired = today ? group.matches.some(hasFiredReminder) : Boolean(task && hasFiredReminder(task)) || group.children.some(hasFiredReminder);
   const todayReason = (row: Task) => today && selectable.has(row.id) ? taskTodayReason(row, today) : "";
   const parentTodayReason = task && todayReason(task);
+  const areaLabel = (row: Task) => todayAreaNames
+    ? <small className="card-area">Area · {todayAreaNames.get(row.areaId || "") || "Unassigned"}</small>
+    : null;
   function startTaskDrag(event: DragEvent<HTMLElement>, dragged: Task) {
     event.stopPropagation();
     if (!onDragStart || disabled || task?.archived || dragged.archived) return;
@@ -45,7 +48,7 @@ export function TaskGroupCard({ group, filterSubtasks = false, today, checked, s
   }
   const renderChild = (child: Task) => <div className={`card-subtask priority-surface-${child.priority} ${child.archived ? "subtask-done" : ""} ${child.id === selectedId ? "subtask-open" : ""}`} data-task-key={child.jiraKey} key={child.id} onContextMenu={(event) => { if (onContextMenu) { event.preventDefault(); event.stopPropagation(); onContextMenu(child, event); } }} onDragEnter={(event) => event.preventDefault()} onDragOver={(event) => { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = "move"; }} draggable={Boolean(onDragStart && !disabled && !task?.archived && !child.archived)} onDragStart={(event) => startTaskDrag(event, child)} onDragEnd={(event) => { event.stopPropagation(); onDragEnd?.(); }} onDrop={onSubtaskDrop ? (event) => { event.preventDefault(); event.stopPropagation(); if (!onSubtaskDrop(child.id)) onDrop?.(event); } : undefined}>
       <div className="subtask-line"><input type="checkbox" aria-label={`Select ${child.title}`} checked={checked.has(child.id)} disabled={disabled || !selectable.has(child.id)} onChange={() => onToggle(child.id)} /><JiraTaskLink jiraKey={child.jiraKey} onOpen={() => onOpen(child.id)} disabled={disabled} /><span className="subtask-separator" aria-hidden="true">|</span><button type="button" className="subtask-title" aria-current={child.id === selectedId ? "true" : undefined} onClick={() => onOpen(child.id)}>{child.title}</button><TaskAgeBadge task={child} compact /></div>
-      <div className="subtask-meta"><span className="subtask-state">{child.archived ? "✓ " : ""}{child.state || (child.archived ? "Done" : "Active")}</span><WebJiraLink jiraKey={child.jiraKey} href={child.jiraUrl} /></div>
+      <div className="subtask-meta"><span className="subtask-state">{child.archived ? "✓ " : ""}{child.state || (child.archived ? "Done" : "Active")}</span>{areaLabel(child)}<WebJiraLink jiraKey={child.jiraKey} href={child.jiraUrl} /></div>
       {child.tags?.length ? <div className="card-tags" aria-label={`Tags on ${child.title}`}>{child.tags.map((tag) => <button type="button" key={tag.id} onClick={() => onTagFilter(tag.id)} title={`Filter by ${tag.name}`}>{tag.name}</button>)}</div> : null}
       {todayReason(child) ? <small className="today-reason">{todayReason(child)}</small> : null}
       {child.notifyAt && (!today || !hasFiredReminder(child)) ? <small className="subtask-reminder">{hasFiredReminder(child) ? "Reminder fired" : "Reminder"} · {formatDate(child.notifyAt)}</small> : null}
@@ -56,6 +59,7 @@ export function TaskGroupCard({ group, filterSubtasks = false, today, checked, s
     {task ? <>
       <div className="card-top"><input type="checkbox" aria-label={`Select ${task.title}`} checked={checked.has(task.id)} disabled={disabled || !selectable.has(task.id)} onChange={() => onToggle(task.id)} /><span className={`priority priority-${task.priority}`}>{PRIORITIES[task.priority]}</span><span className="source-label issue-links">{task.source === "jira" ? <><JiraTaskLink jiraKey={task.jiraKey} onOpen={open} disabled={disabled} /><WebJiraLink jiraKey={task.jiraKey} href={task.jiraUrl} /></> : "Local"}</span><TaskAgeBadge task={task} /></div>
       <button type="button" className="task-title" aria-current={task.id === selectedId ? "true" : undefined} onClick={open}>{task.title}</button>
+      {areaLabel(task)}
       {task.tags?.length ? <div className="card-tags" aria-label={`Tags on ${task.title}`}>{task.tags.map((tag) => <button type="button" key={tag.id} onClick={() => onTagFilter(tag.id)} title={`Filter by ${tag.name}`}>{tag.name}</button>)}</div> : null}
       {isOpen ? <span className="open-indicator">{task.id === selectedId ? "Open task" : "Open subtask"}</span> : null}
       {reminderFired ? <span className="reminder-indicator">{(today ? parentTodayReason === "Reminder fired" : hasFiredReminder(task)) ? "Reminder fired" : "Subtask reminder fired"}</span> : null}

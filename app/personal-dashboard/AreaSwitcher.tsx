@@ -3,7 +3,7 @@ import { useRef, useState, type DragEvent } from "react";
 import { areaChoices, moveAreaChoice, type TaskArea } from "../../lib/task-areas";
 import { taskCountLabel, type TaskCounts } from "../../lib/board-summary";
 
-export function AreaSwitcher({ areas, value, onChange, onManage, managed, counts, onReorder, saving=false }: { areas: TaskArea[]; counts: ReadonlyMap<string, TaskCounts>; managed?: boolean; value: string; onChange: (id: string) => void; onManage: () => void; onReorder: (ids:string[])=>Promise<void>; saving?:boolean }) {
+export function AreaSwitcher({ areas, value, onChange, onManage, managed, counts, onReorder, saving=false }: { areas: TaskArea[]; counts: ReadonlyMap<string, TaskCounts>; managed?: boolean; value: string | null; onChange: (id: string) => void; onManage: () => void; onReorder: (ids:string[])=>Promise<void>; saving?:boolean }) {
   const source=useRef<string|null>(null),skipClick=useRef(false);
   const [dragging,setDragging]=useState<string|null>(null),[target,setTarget]=useState<{id:string;after:boolean}|null>(null);
   const choices=areaChoices(areas),ids=choices.map(area=>area.id);
@@ -14,7 +14,7 @@ export function AreaSwitcher({ areas, value, onChange, onManage, managed, counts
     const bounds=event.currentTarget.getBoundingClientRect();setTarget({id,after:event.clientX>bounds.left+bounds.width/2});
   }
   return <nav className="area-switcher" aria-label="Areas" aria-busy={saving}>
-    <div className="area-options" role="group" aria-label="Choose area">
+    <div className="area-options" data-all-areas={value === null || undefined} role="group" aria-label={value === null ? "All areas are shown in this view" : "Choose area"}>
       {choices.map(area=><button type="button" key={area.id} data-area-id={area.id} draggable={!saving&&choices.length>1} title={`${area.name} · Main tasks – subtasks · Drag to rearrange · Alt+Left/Right to move`} className={`${dragging===area.id?"area-dragging ":""}${target?.id===area.id&&target.id!==dragging?target.after?"area-drop-after":"area-drop-before":""}`} aria-pressed={value===area.id}
         onPointerDown={()=>{skipClick.current=false;}}
         onClick={event=>{if(skipClick.current&&event.detail!==0){skipClick.current=false;return;}onChange(area.id);}}
