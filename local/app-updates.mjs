@@ -7,7 +7,6 @@ import updateSettings from '../config/updates.json' with { type: 'json' };
 import build from '../config/build-info.json' with { type: 'json' };
 import { configurationId, storageNamespace, localSettings } from '../config/settings.mjs';
 import { compareVersions, releaseUrl, validateManifest, validateRepository } from '../lib/update-manifest.mjs';
-import { validateArchive } from './update-archive.mjs';
 import { appSupport, updateRoot, accountPath } from './update-paths.mjs';
 import { taskStorageDirectory } from './storage-paths.mjs';
 import { runUpdateCommand as run, extractUpdateArchive } from './update-process.mjs';
@@ -210,9 +209,8 @@ export class AppUpdater {
       }), archive, asset, (bytes) => { this.progress = { phase: 'downloading', percent: Math.floor(bytes / asset.size * 100) }; });
       this.progress = { phase: 'verifying' };
       const packageRoot = this.platform.startsWith('darwin-') ? 'Personal Jira Board.app' : 'PersonalJiraBoard';
-      await validateArchive(archive, packageRoot);
       const unpack = path.join(directory, 'unpacked'); await mkdir(unpack);
-      await extractUpdateArchive(archive, unpack);
+      await extractUpdateArchive(archive, unpack, packageRoot);
       const incoming = path.join(unpack, packageRoot);
       const resources = process.platform === 'darwin' ? path.join(incoming, 'Contents/Resources') : incoming;
       const info = JSON.parse(await readFile(path.join(resources, 'app/config/build-info.json'), 'utf8'));

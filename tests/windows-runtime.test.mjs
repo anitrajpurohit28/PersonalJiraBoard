@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
@@ -15,12 +15,69 @@ test('update commands drain megabytes of output without overflowing buffers and 
  await assert.rejects(runUpdateCommand(process.execPath, ['-e', "process.stderr.write('x'.repeat(3000000)+'REAL EXTRACTION ERROR');process.exitCode=1"]), error => error.message.includes('REAL EXTRACTION ERROR') && error.message.length < 34000);
  await assert.rejects(runUpdateCommand('pjb-nonexistent-command', []), /ENOENT/);
 });
-test('Windows extraction uses quiet Windows 10-compatible ZIP APIs and literal environment paths', async () => {
- let call;
- await extractUpdateArchive('C:\\My files\\package.zip', 'C:\\My files\\unpack', {platform:'win32',run:async(...args)=>{call=args;}});
- assert.equal(call[0],'powershell.exe');assert.match(call[1].at(-1),/ErrorActionPreference='Stop'/);assert.match(call[1].at(-1),/ExtractToDirectory/);assert.doesNotMatch(call[1].at(-1),/Expand-Archive/);assert.equal(call[2].env.PJB_ARCHIVE,'C:\\My files\\package.zip');
- let mac;await extractUpdateArchive('/package.zip','/unpack',{platform:'darwin',run:async(...args)=>{mac=args;}});assert.equal(mac[0],'/usr/bin/ditto');
+test('Windows updates extract deeply nested files and preserve their contents', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'pjb update path '));
+  try {
+    const root = 'PersonalJiraBoard';
+    const archive = path.join(directory, 'package.zip');
+    const destination = path.join(directory, 'unpacked');
+    const entry = [
+      root, 'app', 'node_modules', 'next', 'dist', 'compiled',
+      'react-server-dom-turbopack-experimental', 'cjs', 'extra-nesting'.repeat(8),
+      'react-server-dom-turbopack-client.browser.development.js',
+    ].join('/');
+    const outputFile = path.join(destination, entry);
+    assert.ok(outputFile.length > 260);
+    execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', [
+      'import sys, zipfile',
+      'archive, nested, root = sys.argv[1:]',
+      'with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:',
+      '    z.writestr(nested, "nested payload")',
+      '    z.writestr(root + "/empty.txt", "", zipfile.ZIP_STORED)',
+      '    z.writestr(root + "/café.txt", "stored payload", zipfile.ZIP_STORED)',
+      '    z.writestr(root + "/empty-folder/", "")',
+    ].join('\n'), archive, entry, root]);
+    await extractUpdateArchive(archive, destination, root, { platform: 'win32' });
+    assert.equal(readFileSync(outputFile, 'utf8'), 'nested payload');
+    assert.equal(readFileSync(path.join(destination, root, 'empty.txt'), 'utf8'), '');
+    assert.equal(readFileSync(path.join(destination, root, 'café.txt'), 'utf8'), 'stored payload');
+    assert.ok(existsSync(path.join(destination, root, 'empty-folder')));
+
+    let mac;
+    await extractUpdateArchive(archive, destination, root, { platform: 'darwin', run: async (...args) => { mac = args; } });
+    assert.deepEqual(mac, ['/usr/bin/ditto', ['-x', '-k', archive, destination]]);
+
+    const broken = readFileSync(archive);
+    const centralOffset = broken.readUInt32LE(broken.length - 6);
+    broken.writeUInt32LE(1, centralOffset + 24);
+    writeFileSync(archive, broken);
+    await assert.rejects(extractUpdateArchive(archive, path.join(directory, 'broken'), root, { platform: 'win32' }), /declared size/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
+
+test('Windows extraction rejects device names and path aliases before writing files', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'pjb bad update '));
+  try {
+    const root = 'PersonalJiraBoard';
+    const archive = path.join(directory, 'package.zip');
+    const destination = path.join(directory, 'unpacked');
+    for (const entry of ['NUL.txt', 'folder /file.txt', 'file.txt:stream', '../outside.txt']) {
+      execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', [
+        'import sys, zipfile',
+        'with zipfile.ZipFile(sys.argv[1], "w") as z:',
+        '    z.writestr("PersonalJiraBoard/regular.txt", "keep")',
+        '    z.writestr("PersonalJiraBoard/" + sys.argv[2], "unsafe")',
+      ].join('\n'), archive, entry]);
+      await assert.rejects(extractUpdateArchive(archive, destination, root, { platform: 'win32' }), /Unsafe/);
+      assert.equal(existsSync(destination), false);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('Node SQLite retains D1 query semantics, rolls back failed batches and reopens persistent data', async () => {
  const directory=mkdtempSync(path.join(tmpdir(),'pjb-node-db-'));const file=databasePath(directory);let db=openNodeD1(file);
  try {

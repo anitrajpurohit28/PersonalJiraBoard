@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { extractWindowsUpdateArchive, validateArchive } from './update-archive.mjs';
 
 // Drain both pipes continuously; verbose extractors must not exhaust execFile's maxBuffer.
 export function runUpdateCommand(command, args, options = {}) {
@@ -14,12 +15,9 @@ export function runUpdateCommand(command, args, options = {}) {
     });
   });
 }
-export async function extractUpdateArchive(archive, destination, { platform = process.platform, run = runUpdateCommand } = {}) {
-  if (platform === 'darwin') return run('/usr/bin/ditto', ['-x', '-k', archive, destination]);
-  if (platform !== 'win32') throw new Error('Desktop updates require macOS or Windows.');
-  // Windows 10 includes PowerShell 5.1 and .NET ZIP support. Avoid Expand-Archive's
-  // per-file progress/error output, while preserving extraction failures.
-  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-    "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:PJB_ARCHIVE, $env:PJB_UNPACK)"],
-    { env: { ...process.env, PJB_ARCHIVE: archive, PJB_UNPACK: destination } });
+export async function extractUpdateArchive(archive, destination, root, { platform = process.platform, run = runUpdateCommand } = {}) {
+  if (platform === 'win32') return extractWindowsUpdateArchive(archive, destination, root);
+  if (platform !== 'darwin') throw new Error('Desktop updates require macOS or Windows.');
+  await validateArchive(archive, root);
+  return run('/usr/bin/ditto', ['-x', '-k', archive, destination]);
 }
