@@ -75,7 +75,7 @@ export function useFileReferenceSelection(disabled:boolean,onDelete:(ids:string[
       const link=event.target.closest<HTMLAnchorElement>('[data-file-reference-link]');if(!link)return;
       // Own attachment dragging so WebKit never treats it as a URL drag or a click.
       event.preventDefault();clear();element.focus({preventScroll:true});
-      drag={link,x:event.clientX,y:event.clientY};element.dataset.fileSelecting="";
+      drag={link,x:event.clientX,y:event.clientY};
     };
     const moveDrag=(event:MouseEvent)=>{
       if(!drag||Math.hypot(event.clientX-drag.x,event.clientY-drag.y)<4)return;
@@ -89,7 +89,7 @@ export function useFileReferenceSelection(disabled:boolean,onDelete:(ids:string[
       const range=document.createRange();range.setStartBefore(links[Math.min(start,finish)]);range.setEndAfter(links[Math.max(start,finish)]);
       const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(range);refresh();event.preventDefault();
     };
-    const endDrag=()=>{drag=null;delete element.dataset.fileSelecting;};
+    const endDrag=()=>{drag=null;};
     document.addEventListener("selectionchange",refresh);
     document.addEventListener("keydown",keydown,true);
     document.addEventListener("beforeinput",beforeInput,true);document.addEventListener("mousedown",outsideClick,true);

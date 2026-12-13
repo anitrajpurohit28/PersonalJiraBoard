@@ -6,6 +6,8 @@ import { assertLocalMutation, errorResponse } from "../../../../lib/local-reques
 import { fireReminderStatement, reminderEdit } from "../../../../lib/task-reminders";
 import { normalizedDate } from "../../../../lib/jira-fields.mjs";
 import { readBoardUndo } from "../../../../lib/board-undo.mjs";
+import { isTodaySection } from "../../../../lib/board-tasks";
+import { readCompletionPercent } from "../../../../lib/task-progress";
 import { jiraReminderUndo, localStatusUndo, recordBoardUndo, type BoardUndoChange, type WorkflowRow } from "../../../../db/board-undo";
 
 type Row = WorkflowRow & { source: string; jira_key: string; title: string; priority: number; notes: string; scheduled_for: string | null };
@@ -42,6 +44,16 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!result.meta.changes) return Response.json({ error: "The task changed. Refresh the board and try again." }, { status: 409 });
       return Response.json({ ok: true, undo: receipt.length ? undo : undefined });
     }
+    const completionPercent = readCompletionPercent(payload.completionPercent);
+    if (payload.todaySection !== undefined) {
+      if (Object.keys(payload).length !== 1 || !isTodaySection(payload.todaySection)) {
+        return Response.json({ error: "Choose a Today section." }, { status: 400 });
+      }
+      const result = await d1.prepare("UPDATE tasks SET today_section = ? WHERE id = ? AND archived = 0")
+        .bind(payload.todaySection, id).run();
+      if (!result.meta.changes) return Response.json({ error: "Only unfinished tasks can move between Today sections." }, { status: 409 });
+      return Response.json({ ok: true });
+    }
     let recorded = false;
     const undoChanges: BoardUndoChange[] = [];
     let warning = "";
@@ -58,8 +70,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       }
       const reminder = reminderEdit(payload.notifyAt === undefined ? undefined : cleanNotifyAt(payload.notifyAt));
       const receipt = recordBoardUndo(d1, undo, undoChanges);
-      const update = d1.prepare(`UPDATE tasks SET notes = ?${reminder.sql ? `, ${reminder.sql}` : ""}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
-        .bind(payload.notes === undefined ? current.notes : cleanText(payload.notes, 8000), ...reminder.params, id);
+      const update = d1.prepare(`UPDATE tasks SET notes = COALESCE(?, notes), completion_percent = COALESCE(?, completion_percent)${reminder.sql ? `, ${reminder.sql}` : ""}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+        .bind(payload.notes === undefined ? null : cleanText(payload.notes, 8000), completionPercent, ...reminder.params, id);
       await d1.batch([update, ...receipt]);
       recorded = receipt.length > 0;
     } else {
@@ -70,10 +82,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       const doneAt = new Date().toISOString();
       const reminder = reminderEdit(done ? null : payload.notifyAt === undefined ? undefined : cleanNotifyAt(payload.notifyAt), done);
       const receipt = recordBoardUndo(d1, undo, localStatusUndo(current, status, doneAt));
-      const update = d1.prepare(`UPDATE tasks SET title = ?, priority = ?, status = ?, notes = ?${reminder.sql ? `, ${reminder.sql}` : ""}, archived = ?,
+      const update = d1.prepare(`UPDATE tasks SET title = ?, priority = ?, status = ?, notes = ?, completion_percent = COALESCE(?, completion_percent)${reminder.sql ? `, ${reminder.sql}` : ""}, archived = ?,
         completed_at = ?, manual_order = CASE WHEN status = ? THEN manual_order ELSE NULL END, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(
         title, payload.priority === undefined ? current.priority : cleanPriority(payload.priority), status,
-        payload.notes === undefined ? current.notes : cleanText(payload.notes, 8000), ...reminder.params, done ? 1 : 0,
+        payload.notes === undefined ? current.notes : cleanText(payload.notes, 8000), completionPercent, ...reminder.params, done ? 1 : 0,
         done ? current.completed_at || doneAt : null, status, id,
       );
       await d1.batch([update, ...receipt]);

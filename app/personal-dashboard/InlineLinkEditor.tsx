@@ -14,8 +14,8 @@ export function InlineLinkEditor({value,children,singleLine=false}:{value:string
     const sync=()=>{if(content.current)content.current.style.transform=`translate(${-input.scrollLeft}px,${-input.scrollTop}px)`;};
     sync();input.addEventListener('scroll',sync);return()=>input.removeEventListener('scroll',sync);
   });
-  return <div ref={root} className={`inline-link-editor${linked?' has-inline-links':''}${singleLine?' inline-link-single':''}`}>
+  return <div ref={root} className={`inline-link-editor${linked?' has-inline-links':''} ${singleLine ? "inline-link-single" : "inline-link-multiline"}`}>
     {cloneElement(children,{className:`${children.props.className||''} inline-link-input`})}
-    {linked?<div ref={mirror} className="inline-link-mirror" aria-hidden="true"><div ref={content}>{parts.map((part,index)=>part.href?<a key={index} href={part.href} target="_blank" rel="noopener noreferrer" tabIndex={-1} onClick={event=>{const selection=window.getSelection();if(selection&&!selection.isCollapsed)event.preventDefault();}}>{part.text}</a>:part.text)}{!singleLine?'\u200b':null}</div></div>:null}
+    {linked || !singleLine ? <div ref={mirror} className="inline-link-mirror" aria-hidden="true"><div ref={content}>{parts.map((part,index)=>part.href?<a key={index} href={part.href} target="_blank" rel="noopener noreferrer" tabIndex={-1} onClick={event=>{const selection=window.getSelection();if(selection&&!selection.isCollapsed)event.preventDefault();}}>{part.text}</a>:part.text)}{!singleLine?'\u200b':null}</div></div>:null}
   </div>;
 }

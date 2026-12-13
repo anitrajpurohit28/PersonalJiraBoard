@@ -19,15 +19,15 @@ export function LocalFileLink({ url, onRemove, showPath=false, selectable=false 
   return <span className="local-file-reference"><span className="local-file-main">{selectable?<a href={url} data-file-reference-link="" {...linkProps}>{content}</a>:<button type="button" {...linkProps}>{content}</button>}{exists===false ? <small>file is missing on this device</small> : exists===null ? <small>Checking file…</small> : null}{error ? <small role="alert">{error}</small> : null}</span>{onRemove ? <button type="button" aria-label={`Remove file reference ${fileReferenceName(url)}`} onClick={onRemove}>×</button> : null}</span>;
 
 }
-export function FileDropZone({ onFiles, disabled, children, label }: { onFiles: (files:string[], target?:HTMLElement)=>void; disabled:boolean; children:ReactNode; label:string }) {
+export function FileDropZone({ onFiles, disabled, children, label }: { onFiles: (files:string[])=>void; disabled:boolean; children:ReactNode; label:string }) {
   const [dragging,setDragging]=useState(false),[error,setError]=useState('');
   async function drop(event: DragEvent) {
     const files=Array.from(event.dataTransfer.files), nativeDrop=event.dataTransfer.types.includes('Files'), raw=event.dataTransfer.getData('text/uri-list') || event.dataTransfer.getData('text/plain');
     if(!nativeDrop&&!files.length&&!/^file:\/\//i.test(raw.trim()))return;
     event.preventDefault();event.stopPropagation();setDragging(false);if(disabled)return;setError('');
     try {
-      if(nativeDrop||files.length){const reply=await nativeFiles('resolve-drop',{names:files.map(file=>file.name)},files);if(reply.files?.length)onFiles(reply.files,event.target as HTMLElement);else throw new Error('Drop files or folders from Finder or File Explorer.');}
-      else {const urls=raw.split(/\r?\n/).filter(line=>line.trim()&&!line.startsWith('#')).map(localFileUrl);if(urls.length)onFiles(urls,event.target as HTMLElement);}
+      if(nativeDrop||files.length){const reply=await nativeFiles('resolve-drop',{names:files.map(file=>file.name)},files);if(reply.files?.length)onFiles(reply.files);else throw new Error('Drop files or folders from Finder or File Explorer.');}
+      else {const urls=raw.split(/\r?\n/).filter(line=>line.trim()&&!line.startsWith('#')).map(localFileUrl);if(urls.length)onFiles(urls);}
     }catch(error){setError((error as Error).message);}
   }
   return <div className={`local-file-drop${dragging?' file-dragging':''}`} aria-label={label} onDragOver={event=>{if(disabled)return;if(event.dataTransfer.types.includes('Files')||event.dataTransfer.types.includes('text/uri-list')){event.preventDefault();event.stopPropagation();setDragging(true);event.dataTransfer.dropEffect='copy';}}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node))setDragging(false);}} onDrop={event=>void drop(event)}>{children}{dragging?<div className="file-drop-hint">Drop to link files</div>:null}{error?<p className="notice error" role="alert">{error}</p>:null}</div>;

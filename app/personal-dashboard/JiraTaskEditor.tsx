@@ -26,6 +26,7 @@ import { DescriptionField } from "./DescriptionField";
 import { LinkedTextField } from "./LinkedText";
 import { cachedTaskEditor } from "../../lib/jira-editor-state";
 import { UndoNotice, type UndoAction } from "./UndoNotice";
+import { TaskProgressLine, TaskProgressSlider } from "./TaskProgress";
 
 type Context = JiraEditorContext;
 const CORE = CORE_JIRA_FIELDS;
@@ -113,12 +114,14 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
   const [loadError, setLoadError] = useState("");
   const [notifyAt, setNotifyAt] = useState(localDateTime(task?.notifyAt || null));
   const reminderInitial = useRef(localDateTime(task?.notifyAt || null));
+  const [completionPercent, setCompletionPercent] = useState(task?.completionPercent ?? 0);
+  const completionInitial = useRef(completionPercent);
   const [target, setTarget] = useState("");
   const [transitionFields, setTransitionFields] = useState<Record<string, unknown>>({});
   const form = useRef<HTMLFormElement>(null);
   const [validationError, setValidationError] = useState("");
   const [closing, setClosing] = useState(false);
-  const [children, setChildren] = useState<Array<{ requestId: string; fields: Record<string, unknown> }>>([]);
+  const [children, setChildren] = useState<Array<{ requestId: string; fields: Record<string, unknown>; completionPercent?: number }>>([]);
   const [childContext, setChildContext] = useState<Context | null>(null);
   const [subtaskTitles, setSubtaskTitles] = useState<Record<number, string>>({});
   const subtaskInitial = useRef<Record<number, string>>({});
@@ -201,13 +204,34 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
     const reminderFields = notifyAt !== reminderInitial.current || !task ? { notifyAt: notifyAt ? new Date(notifyAt).toISOString() : null } : {};
     const renames = tasks.filter((child) => child.parentKey === task?.jiraKey && subtaskTitles[child.id] !== undefined && subtaskTitles[child.id].trim() !== subtaskInitial.current[child.id])
       .map((child) => ({ task: child, title: subtaskTitles[child.id].trim(), baseSummary: subtaskInitial.current[child.id] }));
-    const saveTask = !task || Boolean(Object.keys(fieldsToSave).length || targetStatusId || Object.keys(reminderFields).length);
+    const progressChanged = completionPercent !== completionInitial.current;
+    const saveTask = !task || Boolean(Object.keys(fieldsToSave).length || targetStatusId || Object.keys(reminderFields).length || progressChanged);
     if (!saveTask && !renames.length) return null;
-    const payload = task ? { fields: fieldsToSave, baseFields: rawInitial.current, expectedUpdatedAt: rawInitial.current.updated, targetStatusId, transitionFields: normalizeValues(transitionFields, transition?.fields || []) } : { requestId: requestId.current, projectId: project, issueTypeId: issueType, parentKey, areaId: areas.some((area) => area.id === newAreaId) ? newAreaId : null, tagIds: newTagIds?.filter((id) => tags.some((tag) => tag.id === id)), fields: fieldsToSave, subtasks: children.map((child) => ({ requestId: child.requestId, fields: normalizeValues(child.fields, childContext?.fields || []) })), ...(quickAdd ? { useJiraDefaults: true } : {}) };
-    return { payload: { ...payload, ...reminderFields }, normalized, notifyAt, status: targetStatusId ? transition?.to : undefined, saveTask, renames };
+    const payload = task ? {
+      fields: fieldsToSave,
+      baseFields: rawInitial.current,
+      expectedUpdatedAt: rawInitial.current.updated,
+      targetStatusId,
+      transitionFields: normalizeValues(transitionFields, transition?.fields || []),
+    } : {
+      requestId: requestId.current,
+      projectId: project,
+      issueTypeId: issueType,
+      parentKey,
+      areaId: areas.some((area) => area.id === newAreaId) ? newAreaId : null,
+      tagIds: newTagIds?.filter((id) => tags.some((tag) => tag.id === id)),
+      fields: fieldsToSave,
+      subtasks: children.map((child) => ({
+        requestId: child.requestId,
+        fields: normalizeValues(child.fields, childContext?.fields || []),
+        completionPercent: child.completionPercent,
+      })),
+      ...(quickAdd ? { useJiraDefaults: true } : {}),
+    };
+    return { payload: { ...payload, ...reminderFields, ...(progressChanged ? { completionPercent } : {}) }, normalized, notifyAt, completionPercent, status: targetStatusId ? transition?.to : undefined, saveTask, renames };
   }
 
-  const autosave = useTaskAutosave(JSON.stringify({ values, notifyAt, target, transitionFields, subtaskTitles }), Boolean(task && !loading), draft, async (snapshot) => {
+  const autosave = useTaskAutosave(JSON.stringify({ values, notifyAt, completionPercent, target, transitionFields, subtaskTitles }), Boolean(task && !loading), draft, async (snapshot) => {
     if (!form.current?.checkValidity() || (!task && (!context || !available || loadError || (children.length > 0 && !childContext)))) {
       setValidationError("Complete the required fields to save your changes."); return false;
     }
@@ -228,6 +252,7 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
       initial.current = snapshot.normalized;
       rawInitial.current = { ...rawInitial.current, ...snapshot.payload.fields, ...(snapshot.status ? { status: snapshot.status } : {}) };
       reminderInitial.current = snapshot.notifyAt;
+      completionInitial.current = snapshot.completionPercent;
       if (snapshot.status) {
         setContext((current) => current ? { ...current, issue: current.issue ? { ...current.issue, fields: { ...current.issue.fields, status: snapshot.status } } : undefined } : current);
         setTarget((current) => current === snapshot.status?.id ? "" : current);
@@ -287,6 +312,7 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
   function renderSubtask(row: Task) {
     return <div className={`subtask-row ${row.archived ? "subtask-done" : ""}`} key={row.id} data-task-key={row.jiraKey}>
       <div className="subtask-identity">
+        <TaskProgressLine value={row.completionPercent} title={row.title} />
         <div className="subtask-edit-line"><JiraTaskLink jiraKey={row.jiraKey} disabled={closing} onOpen={() => void leave(() => onOpenTask?.(row.id))} /><span className="subtask-separator" aria-hidden="true">|</span>
         {onRenameSubtask ? <input className="subtask-inline-title" aria-label={`Subtask title (${row.jiraKey})`} title="Rename subtask" form={formId} required maxLength={255} disabled={fieldBusy || loading || !available} value={subtaskTitles[row.id] ?? row.title} onChange={(event) => {
           if (!(row.id in subtaskInitial.current)) subtaskInitial.current[row.id] = row.title;
@@ -307,6 +333,7 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
       {parentTask ? <p className="jira-context">Subtask of <JiraTaskLink jiraKey={parentTask.jiraKey} onOpen={() => void leave()} /> · <strong>{parentTask.title}</strong> <WebJiraLink jiraKey={parentTask.jiraKey} href={parentTask.jiraUrl} /></p> : null}
       {task ? <p className="jira-context issue-links"><JiraTaskLink jiraKey={task.jiraKey} onOpen={() => void leave(() => onOpenTask?.(task.id))} /><span>· {task.projectKey} · {task.issueType}</span><WebJiraLink jiraKey={task.jiraKey} href={task.jiraUrl} /></p> : null}
       {!context && task ? <p><strong>{task.title}</strong></p> : null}
+      <TaskProgressSlider value={completionPercent} onCommit={setCompletionPercent} disabled={fieldBusy || loading || closing} />
       <fieldset disabled={fieldBusy || loading || !available || Boolean(loadError)}>{fields.filter((field) => field.fieldId !== "duedate").map((field) => <Fragment key={field.fieldId}><JiraFieldInput key={field.fieldId} field={field} value={values[field.fieldId]} autoFocus={!task && field.fieldId === "summary"} accountId={context?.accountId || ""} disabled={fieldBusy || loading} onChange={(value) => {
         dirty.current = true;
         if (field.fieldId === "priority") priorityChosen.current = true;
@@ -320,7 +347,13 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
       </fieldset>
       <TaskArea areas={areas} value={task ? task.areaId : isSubtask ? (parentTask || tasks.find((row) => row.jiraKey === values.parent))?.areaId || null : newAreaId} inherited={isSubtask} disabled={busy} onManage={onManageAreas} onChange={(id) => { if (task) onSetArea(task, id); else setNewAreaId(id); }} />
       <TaskTags tags={tags} selected={task ? (task.tags || []).map((tag) => tag.id) : newTagIds ?? inheritedTagIds} onManage={onManageTags} shortcutsEnabled={tagShortcutsEnabled} disabled={task ? taggingId === task.id : busy} onChange={(id, assigned) => { if (task) onSetTaskTag(task, id, assigned); else if (!busy) setNewTagIds((current) => assigned ? [...new Set([...(current ?? inheritedTagIds), id])] : (current ?? inheritedTagIds).filter((item) => item !== id)); }} />
-      {!task && !isSubtask && context?.issueTypes?.some((type) => type.subtask) ? <section className="subtasks-section"><h3>Subtasks</h3>{children.map((child, index) => <fieldset className="subtask-draft" key={child.requestId} disabled={busy}><div className="section-heading"><strong>Subtask {index + 1}</strong><button type="button" className="danger" onClick={() => setChildren((current) => current.filter((entry) => entry.requestId !== child.requestId))}>Remove subtask</button></div>{childFields.length ? childFields.map((field) => <JiraFieldInput key={field.fieldId} field={field} value={child.fields[field.fieldId]} autoFocus={field.fieldId === "summary"} accountId={context.accountId} disabled={busy} onChange={(value) => setChildren((current) => current.map((entry) => entry.requestId === child.requestId ? { ...entry, fields: { ...entry.fields, [field.fieldId]: value } } : entry))} />) : <p role="status">Loading subtask fields…</p>}</fieldset>)}<button type="button" disabled={fieldBusy || loading} onClick={() => setChildren((current) => [...current, { requestId: crypto.randomUUID(), fields: { ...(childContext ? defaultValues(childContext.fields, values.priority) : {}), ...(values.priority ? { priority: values.priority } : {}) } }])}>+ Add subtask</button></section> : null}
+      {!task && !isSubtask && context?.issueTypes?.some((type) => type.subtask) ? <section className="subtasks-section"><h3>Subtasks</h3>{children.map((child, index) => <fieldset className="subtask-draft" key={child.requestId} disabled={busy}><div className="section-heading"><strong>Subtask {index + 1}</strong><button type="button" className="danger" onClick={() => setChildren((current) => current.filter((entry) => entry.requestId !== child.requestId))}>Remove subtask</button></div>
+        <TaskProgressSlider
+          value={child.completionPercent ?? 0}
+          disabled={fieldBusy || closing}
+          onCommit={(value) => setChildren((current) => current.map((entry) => entry.requestId === child.requestId ? { ...entry, completionPercent: value } : entry))}
+        />
+        {childFields.length ? childFields.map((field) => <JiraFieldInput key={field.fieldId} field={field} value={child.fields[field.fieldId]} autoFocus={field.fieldId === "summary"} accountId={context.accountId} disabled={busy} onChange={(value) => setChildren((current) => current.map((entry) => entry.requestId === child.requestId ? { ...entry, fields: { ...entry.fields, [field.fieldId]: value } } : entry))} />) : <p role="status">Loading subtask fields…</p>}</fieldset>)}<button type="button" disabled={fieldBusy || loading} onClick={() => setChildren((current) => [...current, { requestId: crypto.randomUUID(), fields: { ...(childContext ? defaultValues(childContext.fields, values.priority) : {}), ...(values.priority ? { priority: values.priority } : {}) } }])}>+ Add subtask</button></section> : null}
       {!task ? reminderControl : null}
 
     </form>

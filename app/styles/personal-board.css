@@ -83,6 +83,28 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 .undo-notice button { color: var(--link); font-weight: 700; }
 .card-area { display: inline-block; max-width: 100%; padding: 2px 6px; border: 1px solid var(--chip-border); border-radius: 5px; background: var(--chip-bg); color: var(--secondary); font-size: 11px; font-weight: 600; overflow-wrap: anywhere; }
 .task-card > .card-area { margin-top: 5px; }
+.today-board { display: grid; gap: 10px; }
+.today-section {
+  min-width: 0; min-height: 42px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--field);
+}
+.today-section[data-section="asap"] { border-inline-start: 3px solid var(--danger-border); }
+.today-section[data-drop-target] {
+  outline: 2px solid var(--focus); outline-offset: -2px; background: var(--info-bg);
+}
+.today-section h2 {
+  display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 650;
+}
+.today-section h2 > span {
+  min-width: 22px; padding: 2px 6px; border-radius: 6px; color: var(--muted);
+  background: var(--muted-surface); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums;
+}
+.today-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr));
+  gap: 12px; align-items: start; margin-top: 10px;
+}
+.today-grid > .task-card { min-width: 0; margin-bottom: 0; }
+.today-drag-handle { flex: none; color: var(--muted); font-size: 14px; line-height: 1; }
 .today-reason { display: inline-block; width: fit-content; margin: 6px 0 0; padding: 2px 6px; border-radius: 4px; background: var(--warning-bg); color: var(--warning-text); font-size: 11px; }
 .bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-height: 32px; margin-bottom: 8px; padding: 2px 0; font-size: 11px; }
 .bulk-bar label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
@@ -96,6 +118,11 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(-
 .task-column h2 span { min-width: 22px; padding: 3px 7px; border-radius: 6px; background: var(--muted-surface); color: var(--secondary); font-size: 10px; font-weight: 650; text-align: center; font-variant-numeric: tabular-nums; }
 .task-card { margin-bottom: 12px; padding: 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 2px 5px #1c2a3e08; }
 .task-card[draggable=true], .card-subtask[draggable=true] { cursor: grab; }
+.task-progress-line {
+  display: block; height: 5px; margin-bottom: 8px; overflow: hidden; border-radius: 999px;
+  background: color-mix(in srgb, var(--success-accent) 20%, transparent);
+}
+.task-progress-line > span { display: block; height: 100%; border-radius: inherit; background: var(--success-accent); }
 .task-card.checked { outline: 2px solid var(--focus); outline-offset: 0; }
 .card-top { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; font-size: 10px; }
 .task-age { display: inline-grid; place-items: center; flex-shrink: 0; min-width: 26px; height: 26px; padding: 0 4px; border: 1px solid currentColor; border-radius: 50%; font-size: 11px; font-weight: 750; font-variant-numeric: tabular-nums; line-height: 1; cursor: help; }
@@ -123,6 +150,7 @@ button.jira-task-link:hover { background: transparent; text-decoration: underlin
 .column-empty, .empty-state { padding: 30px 8px; text-align: center; font-size: 13px; color: var(--muted); }
 .done-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .task-modal { background: var(--surface); width: min(860px, calc(100vw - 32px)); max-height: 90vh; padding: 0; border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 20px 70px #12203f25; color: var(--text); }
+.task-modal-center { position: fixed; inset: 0; margin: auto; height: fit-content; }
 .task-modal::backdrop { background: var(--backdrop); }
 .task-modal.task-modal-compact { width: min(460px, calc(100vw - 32px)); }
 .quick-task-area { margin: 7px 0 0; font-size: 12px; }
@@ -135,6 +163,31 @@ button.jira-task-link:hover { background: transparent; text-decoration: underlin
 .modal-content fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
 .modal-content label { display: flex; flex-direction: column; gap: 7px; margin-bottom: 16px; font-size: 12px; font-weight: 550; color: var(--muted); }
 .modal-content input, .modal-content select, .modal-content textarea { width: 100%; }
+.task-completion-control { max-width: 360px; margin-bottom: 14px; font-variant-numeric: tabular-nums; }
+.task-completion-caption {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  color: var(--link); font-size: 13px; font-weight: 700;
+}
+.modal-content .task-completion-caption label { margin: 0; }
+.task-completion-range {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
+  color: var(--muted); font-size: 11px;
+}
+.task-completion-range input[type="range"] {
+  --completion-track: linear-gradient(to right, var(--primary) var(--completion-fill), var(--border-strong) var(--completion-fill));
+  appearance: none; width: 100%; height: 26px; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer;
+}
+.task-completion-range input:disabled { opacity: .5; cursor: default; }
+.task-completion-range input::-webkit-slider-runnable-track { height: 5px; border-radius: 999px; background: var(--completion-track); }
+.task-completion-range input::-webkit-slider-thumb {
+  appearance: none; width: 15px; height: 15px; margin-top: -5px;
+  border: 2px solid var(--primary); border-radius: 50%; background: var(--surface);
+}
+.task-completion-range input::-moz-range-track { height: 5px; border-radius: 999px; background: var(--completion-track); }
+.task-completion-range input::-moz-range-thumb {
+  box-sizing: border-box; width: 15px; height: 15px;
+  border: 2px solid var(--primary); border-radius: 50%; background: var(--surface);
+}
 .modal-content textarea { resize: vertical; line-height: 1.6; }
 .form-row { display: flex; gap: 14px; }
 .form-row label { flex: 1; min-width: 0; }
@@ -492,28 +545,53 @@ button.tag-filter-reset[aria-pressed=true],
 .jira-upload-section summary { cursor:pointer; margin-bottom:10px; }
 
 .description-unified > .description-label { display:block; margin:0 0 8px; }
-.description-document { border:1px solid var(--border); border-radius:10px; padding:12px 14px 8px; background:var(--field); }
+.description-unified .resizable-section-content {
+  overflow: auto;
+  min-height: 92px;
+  max-height: max(92px, min(55dvh, 500px));
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--field);
+}
+.description-unified .resizable-section-grip {
+  display: grid;
+  place-items: center;
+  min-height: 20px;
+  border-radius: 4px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+.description-unified .resizable-section-grip::after {
+  width: 30px;
+  height: 4px;
+  border-block: 1px solid var(--muted);
+  content: "";
+}
+.description-unified .resizable-section-grip:hover { background: var(--hover); }
+.description-unified .resizable-section-grip:focus-visible { outline: 2px solid var(--focus); }
+.description-document { padding:12px 14px 8px; }
 .description-document textarea, .modal-content .description-document textarea { display:block; width:100%; resize:none; overflow:hidden; padding:4px 0; border:0; border-radius:0; background:transparent; color:var(--text); line-height:1.65; box-shadow:none; }
 .description-document textarea:focus { outline:none; }
-.description-document.description-notes-only textarea { min-height:78px; }
 .description-text-block { min-width:0; }
-.description-check-row { display:flex; align-items:flex-start; gap:9px; border-top:1px solid var(--border); padding:6px 0; }
+.description-check-row { display:flex; align-items:flex-start; gap:9px; border-top:1px solid var(--border); padding:4px 0; }
 .description-check-row > input[type=checkbox] { flex:0 0 16px; margin:8px 0 0; }
 .description-check-row .checklist-item-content { flex:1; min-width:0; }
 .description-check-row .checklist-item-content > input { width:100%; background:transparent; border:0; padding:4px 0; color:var(--text); box-shadow:none; }
 .description-check-row.checklist-done .checklist-item-content > input { text-decoration:line-through; color:var(--muted); }
-.description-check-row > .checklist-remove { margin-top:3px; }
+.description-check-row > .checklist-remove { padding:2px 6px; border-color:transparent; background:transparent; }
 .description-document-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; border-top:1px solid var(--border); margin-top:10px; padding-top:8px; }
 .description-document-toolbar button { font-size:12px; border-color:transparent; background:transparent; }
-.description-document .local-file-reference { padding:8px 0; }
+.description-document .local-file-reference { padding:4px 0; }
 .local-file-link .local-file-path { display:block; font-weight:400; color:var(--link); overflow-wrap:anywhere; margin-top:3px; }
 
 /* Caret positions between non-text blocks stay available without saving empty paragraphs. */
-.description-document .description-insertion textarea { min-height:20px; height:20px !important; padding:0; line-height:1.6; cursor:text; }
+.description-document .description-insertion .inline-link-multiline { grid-template-rows:20px; }
+.description-document .description-insertion.description-edge .inline-link-multiline { grid-template-rows:32px; }
+.description-document .description-insertion textarea { min-height:0; padding:0; line-height:1.6; cursor:text; }
 .description-document .description-insertion textarea::placeholder { color:transparent; }
-.description-document .description-insertion:hover textarea, .description-document .description-insertion:focus-within textarea { height:20px !important; }
 .description-document .description-insertion:hover textarea::placeholder, .description-document .description-insertion:focus-within textarea::placeholder { color:var(--muted); }
-.description-document .description-insertion.description-edge textarea { height:32px !important; }
 .description-document .description-insertion.description-edge textarea::placeholder { color:var(--muted); }
 .description-document .description-insertion:focus-within { box-shadow:inset 2px 0 var(--selected-border); padding-left:7px; }
 
@@ -524,8 +602,6 @@ button.tag-filter-reset[aria-pressed=true],
 .description-file-selected .local-file-link, .description-file-selected .local-file-path { color:var(--selected-text); }
 .description-document .local-file-reference > button { -webkit-user-select:none; user-select:none; }
 .description-document-toolbar .description-delete-selected { margin-left:auto; }
-
-.description-document[data-file-selecting] .description-insertion:not(.description-edge) textarea { height:20px !important; }
 
 .area-options button[draggable=true] { cursor:grab; }
 .area-options button.area-dragging { opacity:.45; cursor:grabbing; }
@@ -540,5 +616,10 @@ button.tag-filter-reset[aria-pressed=true],
 .inline-link-mirror { position:absolute; inset:0; box-sizing:border-box; border-style:solid; border-color:transparent; overflow:hidden; pointer-events:none; color:var(--text); z-index:2; white-space:pre-wrap; overflow-wrap:break-word; }
 .inline-link-mirror a { pointer-events:auto; color:var(--link); text-decoration:underline; cursor:pointer; }
 .inline-link-single .inline-link-mirror { white-space:pre; overflow-wrap:normal; }
+/* Size multiline inputs from their text at the current width, including while the details panel opens. */
+.inline-link-multiline { display:grid; grid-template-columns:minmax(0, 1fr); }
+.inline-link-multiline > :is(.inline-link-input, .inline-link-mirror) { grid-area:1 / 1; }
+.inline-link-multiline > .inline-link-mirror { position:relative; inset:auto; }
+.inline-link-multiline:not(.has-inline-links) > .inline-link-mirror { visibility:hidden; }
 .description-check-row .checklist-item-content .inline-link-editor input { width:100%; background:transparent; border:0; padding:4px 0; color:var(--text); box-shadow:none; }
 .checklist-done .inline-link-mirror { text-decoration:line-through; color:var(--muted); }

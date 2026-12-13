@@ -1,4 +1,5 @@
 import type { TaskTag } from "./task-tags";
+import type { TodaySection } from "./board-tasks";
 
 export type Status = "now" | "waiting" | "later" | "confirmation" | "done";
 export type Priority = 1 | 2 | 3 | 4;
@@ -26,6 +27,8 @@ export type Task = {
   parentKey: string | null;
   dueDate: string | null;
   scheduledFor?: string | null;
+  todaySection: TodaySection | null;
+  completionPercent: number;
   labels: string[];
   tags: TaskTag[];
   areaId: string | null;

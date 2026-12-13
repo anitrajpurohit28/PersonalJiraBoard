@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { groupBoardTasks, filterTaskGroups, sortTaskGroups, orderSubtasks, selectableGroupTasks, taskAgeInDays, taskCreationTime, matchesTaskSearch, parseTaskSearch, isTaskOverdue, sortTodayGroups, taskTodayReason } from "../lib/board-tasks.ts";
+import { groupBoardTasks, filterTaskGroups, sortTaskGroups, orderSubtasks, selectableGroupTasks, taskAgeInDays, taskCreationTime, matchesTaskSearch, parseTaskSearch, isTaskOverdue, sortTodayGroups, splitTodaySections, taskTodayReason } from "../lib/board-tasks.ts";
 import { validateUiSettings } from "../config/ui-settings.mjs";
 const task = (id, values = {}) => ({ id, jiraKey: `KAN-${id}`, title: `Task ${id}`, parentKey: null, isSubtask: false, archived: false, source: "jira", priority: 3, jiraPriority: "Medium", description: "", notes: "", updates: [], comments: [], labels: [], state: "In Progress", status: "now", syncStatus: "synced", ...values });
 const filters = (values = {}) => ({ view: "active", source: "all", priority: "all", state: "all", query: "", ...values });
@@ -29,6 +29,30 @@ test("Today lists each planned, due, overdue, or fired task once and keeps a mat
   assert.equal(taskTodayReason(rows[8], today), "Planned for today");
   assert.equal(taskTodayReason(rows[8], "2026-12-01"), "");
   assert.equal(rows[8].dueDate, "2026-12-02");
+});
+
+test("Today sections default from urgency and keep independently moved subtasks selectable once", () => {
+  const today = "2026-12-13";
+  const rows = [
+    task(1, { areaId: "work", dueDate: "2026-12-12", todaySection: "first-half" }),
+    task(2, { areaId: "work", parentKey: "KAN-1", isSubtask: true, notifyAt: "2026-12-13T08:00:00Z", notifyFired: true }),
+    task(3, { areaId: "work", parentKey: "KAN-1", isSubtask: true, scheduledFor: today, todaySection: "second-half" }),
+    task(4, { areaId: "home", dueDate: today }),
+    task(5, { areaId: "home", dueDate: "2026-12-12" }),
+    task(6, { areaId: null, parentKey: "KAN-1", isSubtask: true, scheduledFor: today, archived: true, todaySection: "second-half" }),
+    task(7, { areaId: null, scheduledFor: today, todaySection: "anytime" }),
+    task(8, { areaId: null, scheduledFor: "2026-12-15", todaySection: "first-half" }),
+  ];
+  const groups = sortTodayGroups(filterTaskGroups(groupBoardTasks(rows), filters({ view: "today", areaId: "home" }), today), "priority", today);
+  const sections = splitTodaySections(groups, today);
+  assert.deepEqual(sections.map(({ id, count }) => [id, count]), [
+    ["asap", 2], ["first-half", 1], ["second-half", 1], ["anytime", 2],
+  ]);
+  assert.deepEqual(sections.map(({ groups }) => groups.flatMap((group) => selectableGroupTasks(group, false).map((row) => row.id))), [
+    [2, 5], [1], [3], [4, 7],
+  ]);
+  assert.equal(sections[0].groups[0].parent.id, 1, "the urgent subtask keeps its parent for context");
+  assert.equal(sections[2].groups[0].parent.id, 1, "moving a subtask preserves its parent");
 });
 
 test("subtasks and other Jira child issues appear once, inside their parent group", () => {

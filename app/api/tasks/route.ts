@@ -13,6 +13,8 @@ import { resolvedTaskAreas, initialTaskAreaStatement } from "../../../lib/task-a
 import { initializeJiraAreas } from "../../../lib/jira-area-sync";
 import { storedAreas } from "../../../db/jira-areas";
 import { validLocalKey } from "../../../lib/jira-fields.mjs";
+import { readCompletionPercent } from "../../../lib/task-progress";
+import type { TodaySection } from "../../../lib/board-tasks";
 
 type TaskRow = {
   description_format: "todo" | "text" | null; id: number; jira_key: string; jira_url: string; title: string; priority: number; status: string; source: string;
@@ -23,6 +25,7 @@ type TaskRow = {
   jira_parent_key: string | null; jira_due_date: string | null; jira_labels: string | null; jira_created_at: string | null; jira_updated_at: string | null;
   jira_sync_status: string | null; jira_sync_error: string | null; jira_is_subtask: number;
   jira_comments: string | null; scheduled_for: string | null;
+  today_section: TodaySection | null; completion_percent: number | null;
   archived: number; completed_at: string | null; created_at: string; updated_at: string;
 };
 
@@ -45,6 +48,7 @@ export async function GET(request: Request) {
       jiraAssigneeId: row.jira_assignee_id, projectId: row.jira_project_id, projectKey: row.jira_project_key,
       issueTypeId: row.jira_issue_type_id, issueType: row.jira_issue_type, parentKey: row.jira_parent_key,
       dueDate: row.jira_due_date, scheduledFor: row.scheduled_for, labels: JSON.parse(row.jira_labels || "[]"), jiraUpdatedAt: row.jira_updated_at,
+      todaySection: row.today_section, completionPercent: row.completion_percent ?? 0,
       syncStatus: row.jira_sync_status || "synced", syncError: row.jira_sync_error || "",
       isSubtask: Boolean(row.jira_is_subtask),
       areaId: areas.get(row.id) || null,
@@ -63,7 +67,13 @@ export async function POST(request: Request) {
     const payload = await request.json();
     const format = validDescriptionFormat(payload.descriptionFormat ?? "todo");
     if (payload.subtasks !== undefined && !Array.isArray(payload.subtasks)) throw Object.assign(new Error("Subtasks must be a list."), {status:400});
-    for (const child of payload.subtasks || []) validDescriptionFormat(child.descriptionFormat ?? "todo");
+    const completionPercent = readCompletionPercent(payload.completionPercent);
+    const children = ((payload.subtasks ?? []) as Array<{ requestId: string; fields: unknown; descriptionFormat?: unknown; completionPercent?: unknown }>).map((child) => ({
+      requestId: child.requestId,
+      fields: child.fields,
+      format: validDescriptionFormat(child.descriptionFormat ?? "todo"),
+      completionPercent: readCompletionPercent(child.completionPercent),
+    }));
     const d1 = await ensureTaskSchema();
     const areaState = await initializeJiraAreas();
     if (areaState.result.areasMigrated && !areaState.sync.ready) return Response.json({ error: areaState.sync.message }, { status: 400 });
@@ -77,22 +87,34 @@ export async function POST(request: Request) {
     const selectedTags = (await storedTags(d1)).filter((tag) => tagIds.includes(tag.id));
     if (payload.tagIds !== undefined && payload.fields?.labels !== undefined && !Array.isArray(payload.fields.labels)) return Response.json({ error: "Labels must be a list." }, { status: 400 });
     const fields = { ...payload.fields, ...(payload.tagIds !== undefined ? { labels: [...new Set([...(payload.fields?.labels || []), ...selectedTags.map((tag) => tag.jira_label!)])] } : {}) };
-    const result = await requestJiraHelper("create", "POST", { requestId: payload.requestId, projectId: payload.projectId, issueTypeId: payload.issueTypeId, fields, areaOptionId: selectedArea?.jira_option_id || null, parentKey: payload.parentKey, ...(payload.useJiraDefaults === true ? { useJiraDefaults: true } : {}), subtasks: payload.subtasks?.map((child: {requestId:string;fields:unknown}) => ({ requestId:child.requestId,fields:child.fields })) });
+    const result = await requestJiraHelper("create", "POST", { requestId: payload.requestId, projectId: payload.projectId, issueTypeId: payload.issueTypeId, fields, areaOptionId: selectedArea?.jira_option_id || null, parentKey: payload.parentKey, ...(payload.useJiraDefaults === true ? { useJiraDefaults: true } : {}), subtasks: payload.subtasks === undefined ? undefined : children.map(({ requestId, fields }) => ({ requestId, fields })) });
     let warning = typeof result.warning === "string" ? result.warning : "";
     let id: number | undefined;
     try {
       await cacheJiraResult(result, { complete: false, createdLocally: true });
       id = (await d1.prepare("SELECT id FROM tasks WHERE (jira_key = ? OR jira_key = (SELECT jira_key FROM jira_task_aliases WHERE local_key = ?)) AND source = 'jira'").bind(result.key, result.key).first<{ id: number }>())?.id;
       if (id) { const change = descriptionFormatUpdate(id,format); await d1.prepare(change.sql).bind(...change.params).run(); }
-      for (const child of payload.subtasks || []) {
+      for (const child of children) {
         const key = `local:${child.requestId}`;
         const row = await d1.prepare("SELECT id FROM tasks WHERE jira_key = ? OR jira_key = (SELECT jira_key FROM jira_task_aliases WHERE local_key = ?)").bind(key,key).first<{id:number}>();
-        if (row) { const change = descriptionFormatUpdate(row.id,child.descriptionFormat ?? "todo"); await d1.prepare(change.sql).bind(...change.params).run(); }
+        if (!row) continue;
+        const change = descriptionFormatUpdate(row.id, child.format);
+        await d1.batch([
+          d1.prepare(change.sql).bind(...change.params),
+          ...(child.completionPercent === null ? [] : [
+            d1.prepare("UPDATE tasks SET completion_percent = COALESCE(completion_percent, ?) WHERE id = ?").bind(child.completionPercent, row.id),
+          ]),
+        ]);
       }
       const reminder = reminderEdit(payload.notifyAt === undefined ? undefined : cleanNotifyAt(payload.notifyAt));
-      const assignments = [...(payload.notes === undefined ? [] : ["notes = ?"]), ...(reminder.sql ? [reminder.sql] : [])];
+      const assignments = [
+        ...(payload.notes === undefined ? [] : ["notes = ?"]),
+        ...(reminder.sql ? [reminder.sql] : []),
+        // Repeated create requests must keep progress edited after the original creation.
+        ...(completionPercent === null ? [] : ["completion_percent = COALESCE(completion_percent, ?)"]),
+      ];
       if (id && assignments.length) await d1.prepare(`UPDATE tasks SET ${assignments.join(", ")} WHERE id = ?`)
-        .bind(...(payload.notes === undefined ? [] : [cleanText(payload.notes, 8000)]), ...reminder.params, id).run();
+        .bind(...(payload.notes === undefined ? [] : [cleanText(payload.notes, 8000)]), ...reminder.params, ...(completionPercent === null ? [] : [completionPercent]), id).run();
       if (!areaState.result.areasMigrated && id && !(result.issue as { fields?: { parent?: { key?: string } } } | undefined)?.fields?.parent?.key) {
         const assignment = initialTaskAreaStatement(id, areaId);
         await d1.prepare(assignment.sql).bind(...assignment.params).run();

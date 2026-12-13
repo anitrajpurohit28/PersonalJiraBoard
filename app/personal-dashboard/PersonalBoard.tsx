@@ -9,8 +9,9 @@ import { TaskModal as Modal, localDateTime } from "./TaskModal";
 import { requestJson } from "./api";
 import { SyncQueuePanel } from "./SyncQueuePanel";
 import { TaskGroupCard } from "./TaskGroupCard";
+import { TodaySections, type TodayPlacementForTask } from "./TodaySections";
 import { TaskContextMenu, type TaskMenuTarget } from "./TaskContextMenu";
-import { groupBoardTasks, filterTaskGroups, sortTaskGroups, orderSubtasks, selectableGroupTasks, isTaskOverdue, localDay, sortTodayGroups, type BoardFilters, type TaskGroup } from "../../lib/board-tasks";
+import { groupBoardTasks, filterTaskGroups, sortTaskGroups, orderSubtasks, selectableGroupTasks, isTaskOverdue, localDay, sortTodayGroups, type BoardFilters, type TaskGroup, type TodaySection } from "../../lib/board-tasks";
 import { useDetailPosition, type DetailPosition } from "./useDetailPosition";
 import { useBoardSort } from "./useBoardSort";
 import { useCollapsedSubtasks } from "./useCollapsedSubtasks";
@@ -28,6 +29,7 @@ import { ThemeToggle } from "./ThemeToggle";
 import { AreaSwitcher } from "./AreaSwitcher";
 import { AreaManager } from "./AreaManager";
 import { TaskArea } from "./TaskArea";
+import { TaskProgressSlider } from "./TaskProgress";
 import type { TaskArea as Area, AreaSyncInfo } from "../../lib/task-areas";
 import type { TaskTag } from "../../lib/task-tags";
 import { pendingAreaCounts, completedTaskWeeks, countTasksByLevel, taskCountLabel } from "../../lib/board-summary";
@@ -36,7 +38,7 @@ import { boardSyncStatus } from "../../lib/board-sync";
 import { BOARD_UNDO_MS, type BoardUndo } from "../../lib/board-undo.mjs";
 import { UndoNotice, type UndoAction } from "./UndoNotice";
 
-type Changes = { title: string; priority: Priority; status: Status; notifyAt: string | null };
+type Changes = { title: string; priority: Priority; status: Status; notifyAt: string | null; completionPercent?: number };
 type UndoFeedback = { message: string; previousSort?: string };
 type BoardActionResult = { undo?: BoardUndo; warning?: string };
 const newUndo = (): BoardUndo => ({ id: crypto.randomUUID(), expiresAt: Date.now() + BOARD_UNDO_MS });
@@ -385,6 +387,9 @@ export default function PersonalBoard() {
     return mutate(() => requestJson(`/api/tasks/${task.id}`, { method: "PATCH", body: JSON.stringify({ scheduledFor, undo: newUndo() }) }),
       { message: scheduledFor ? "Task added to Today." : "Today plan cleared." });
   }
+  function moveToTodaySection(task: Task, section: TodaySection) {
+    return updateTask(task, { todaySection: section });
+  }
   function updateTask(task: Task, payload: Record<string, unknown>) {
     const workflow = payload.targetStatusId || payload.targetColumnId || payload.action || (payload.status && payload.status !== task.status);
     const done = payload.action === "done" || payload.status === "done";
@@ -456,7 +461,7 @@ export default function PersonalBoard() {
   }
   const menuTask = taskMenu ? tasks.find((task) => task.id === taskMenu.taskId) : undefined;
   const todayAreaNames = view === "today" ? new Map(areas.map((area) => [area.id, area.name])) : undefined;
-  const renderListGroup = (group: TaskGroup) => <TaskGroupCard key={group.key} group={group} onContextMenu={openTaskMenu} onSyncAttention={(task) => setQueueTarget(task.jiraKey)} filterSubtasks={filterSubtasks} today={view === "today" ? today : undefined} todayAreaNames={todayAreaNames} onTagFilter={toggleTagFilter} completedSubtasksExpanded={expandedCompletedSubtasks.has(collapseKey(group))} onToggleCompletedSubtasks={() => toggleCompletedSubtasks(collapseKey(group))} subtasksCollapsed={collapsedSubtasks.has(collapseKey(group))} onToggleSubtasks={() => setSubtasksCollapsed([collapseKey(group)], !collapsedSubtasks.has(collapseKey(group)))} checked={checked} selectedId={selectedId} disabled={busy} onToggle={toggle} onOpen={(id) => { setError(""); setSelectedId(id); }} onMove={(task) => void move(task, task.archived ? "restore" : "done")} />;
+  const renderListGroup = (group: TaskGroup, placement?: TodayPlacementForTask) => <TaskGroupCard key={group.key} group={group} onContextMenu={openTaskMenu} onSyncAttention={(task) => setQueueTarget(task.jiraKey)} filterSubtasks={filterSubtasks} today={view === "today" ? today : undefined} todayAreaNames={todayAreaNames} todayPlacement={placement} onTagFilter={toggleTagFilter} completedSubtasksExpanded={expandedCompletedSubtasks.has(collapseKey(group))} onToggleCompletedSubtasks={() => toggleCompletedSubtasks(collapseKey(group))} subtasksCollapsed={collapsedSubtasks.has(collapseKey(group))} onToggleSubtasks={() => setSubtasksCollapsed([collapseKey(group)], !collapsedSubtasks.has(collapseKey(group)))} checked={checked} selectedId={selectedId} disabled={busy} onToggle={toggle} onOpen={(id) => { setError(""); setSelectedId(id); }} onMove={(task) => void move(task, task.archived ? "restore" : "done")} />;
   return (
     <main className="personal-app">
       <header className="board-header">
@@ -532,7 +537,9 @@ export default function PersonalBoard() {
               {rows.map((group) => <TaskGroupCard key={group.key} group={group} onContextMenu={openTaskMenu} onSyncAttention={(task) => setQueueTarget(task.jiraKey)} filterSubtasks={tagIds.length > 0} onTagFilter={toggleTagFilter} completedSubtasksExpanded={expandedCompletedSubtasks.has(collapseKey(group))} onToggleCompletedSubtasks={() => toggleCompletedSubtasks(collapseKey(group))} subtasksCollapsed={collapsedSubtasks.has(collapseKey(group))} onToggleSubtasks={() => setSubtasksCollapsed([collapseKey(group)], !collapsedSubtasks.has(collapseKey(group)))} checked={checked} selectedId={selectedId} disabled={busy} onToggle={toggle} onOpen={(id) => { setError(""); setSelectedId(id); }} onMove={(task) => void move(task, task.archived ? "restore" : "done")} onDragStart={setDraggingId} onDragEnd={() => setDraggingId(null)} onSubtaskDrop={(before) => { if (!group.parent || tasks.find((task) => task.id === draggingId)?.parentKey !== group.parent.jiraKey) return false; void dropSubtask(group.parent.jiraKey, before); return true; }} onDrop={(event) => { event.preventDefault(); event.stopPropagation(); void drop(column, group.parent?.id); }} />)}
               {!rows.length ? <p className="column-empty">No tasks</p> : null}
             </section>;
-          })}</section> : view === "done" ? <section className="done-weeks" aria-label="Completed tasks">{completedWeeks.map((week) => <section className="done-week" key={week.key} aria-labelledby={`done-week-${week.key}`}><h2 id={`done-week-${week.key}`}>{week.label}<span title="Main tasks – subtasks">{taskCountLabel(countEntries(week.groups))}</span></h2><div className="done-list">{week.groups.map(renderListGroup)}</div></section>)}</section> : <section className="done-list" aria-label={view === "today" ? "Today's tasks" : view === "overdue" ? "Overdue tasks" : "Tasks with reminders"}>{groups.map(renderListGroup)}</section>}
+          })}</section> : view === "done" ? <section className="done-weeks" aria-label="Completed tasks">{completedWeeks.map((week) => <section className="done-week" key={week.key} aria-labelledby={`done-week-${week.key}`}><h2 id={`done-week-${week.key}`}>{week.label}<span title="Main tasks – subtasks">{taskCountLabel(countEntries(week.groups))}</span></h2><div className="done-list">{week.groups.map((group) => renderListGroup(group))}</div></section>)}</section> : view === "today" ? (
+            <TodaySections groups={groups} day={today} disabled={busy} onMove={moveToTodaySection} renderCard={renderListGroup} />
+          ) : <section className="done-list" aria-label={view === "overdue" ? "Overdue tasks" : "Tasks with reminders"}>{groups.map((group) => renderListGroup(group))}</section>}
         </div>
       </div>
 
@@ -557,29 +564,34 @@ function TaskEditor({ task, title, busy, onClose, onSave, onDelete, position, on
   const [name, setName] = useState(task.title);
   const [priority, setPriority] = useState<Priority>(task.priority);
   const [status, setStatus] = useState<Status>(task.status);
+  const [completionPercent, setCompletionPercent] = useState(task.completionPercent ?? 0);
   const [notifyAt, setNotifyAt] = useState(localDateTime(task.notifyAt));
   const form = useRef<HTMLFormElement>(null);
   const [closing, setClosing] = useState(false);
   const [initialReminder, setInitialReminder] = useState(() => ({ local: localDateTime(task.notifyAt), raw: task.notifyAt }));
-  const changes: Changes = { title: name.trim(), priority, status, notifyAt: notifyAt === initialReminder.local ? initialReminder.raw : notifyAt ? new Date(notifyAt).toISOString() : null };
-  const initial = useRef(JSON.stringify(changes));
-  const autosave = useTaskAutosave(JSON.stringify(changes), true, () => JSON.stringify(changes) === initial.current ? null : changes, async (snapshot) => {
-    if (!form.current?.checkValidity() || !snapshot.title || !await onSave(snapshot)) return false;
-    initial.current = JSON.stringify(snapshot); return true;
+  const changes = { title: name.trim(), priority, status, completionPercent, notifyAt: notifyAt === initialReminder.local ? initialReminder.raw : notifyAt ? new Date(notifyAt).toISOString() : null };
+  const initial = useRef(changes);
+  const changeKey = JSON.stringify(changes);
+  const autosave = useTaskAutosave(changeKey, true, () => changeKey === JSON.stringify(initial.current) ? null : changes, async (snapshot) => {
+    const progress = snapshot.completionPercent === initial.current.completionPercent ? undefined : snapshot.completionPercent;
+    if (!form.current?.checkValidity() || !snapshot.title || !await onSave({ ...snapshot, completionPercent: progress })) return false;
+    initial.current = snapshot;
+    return true;
   });
   async function undoWhileEditing() {
     if (!await autosave.flush()) return;
     const restored = (await onUndo())?.find((row) => row.id === task.id);
     if (!restored) return;
     const time = localDateTime(restored.notifyAt);
-    initial.current = JSON.stringify({ ...changes, status: restored.status, notifyAt: restored.notifyAt });
+    initial.current = { ...changes, status: restored.status, notifyAt: restored.notifyAt };
     setStatus(restored.status); setNotifyAt(time); setInitialReminder({ local: time, raw: restored.notifyAt });
   }
   async function leave() { if (closing) return; setClosing(true); try { if (await autosave.flush()) onClose(); else form.current?.reportValidity(); } finally { setClosing(false); } }
   function submit(event: FormEvent) { event.preventDefault(); void leave(); }
   return <Modal position={position} onTogglePosition={onTogglePosition} title={title} onClose={() => void leave()} busy={closing || (busy && autosave.state !== "saving")}>
     {undoMessage ? <UndoNotice message={undoMessage} busy={busy || closing} onUndo={undoWhileEditing} /> : null}
-    <form ref={form} id={`local-task-${task.id}`} onSubmit={submit}><fieldset disabled={busy}>
+    <form ref={form} id={`local-task-${task.id}`} onSubmit={submit}><fieldset disabled={busy && autosave.state !== "saving"}>
+      <TaskProgressSlider value={completionPercent} onCommit={setCompletionPercent} disabled={closing || (busy && autosave.state !== "saving")} />
       <label>Title<input autoFocus required maxLength={300} value={name} onChange={(event) => setName(event.target.value)} /></label>
       <WorkflowButtons options={[...COLUMNS.map((column) => ({ id: column.id, name: column.label })), { id: "done", name: "Done" }]} value={status} disabled={busy} onChange={(value) => { setStatus(value as Status); if (value === "done") setNotifyAt(""); }} />
       <ChoiceButtons label="Priority" order={uiSettings.priorityOrder} value={String(priority === 1 ? 2 : priority)} disabled={busy} onChange={(value) => setPriority(Number(value) as Priority)} options={PRIORITY_OPTIONS} />

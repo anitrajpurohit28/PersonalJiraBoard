@@ -49,6 +49,47 @@ export function sortTodayGroups(groups: TaskGroup[], sort: string, today: string
   const rank = (group: TaskGroup) => Math.min(...group.matches.map((task) => todayRank(task, today)));
   return sortTaskGroups(groups, sort, today).sort((a, b) => rank(a) - rank(b));
 }
+
+export const TODAY_SECTIONS = [
+  { id: "asap", label: "ASAP/Urgent" },
+  { id: "first-half", label: "First Half" },
+  { id: "second-half", label: "Second Half" },
+  { id: "anytime", label: "Anytime" },
+] as const;
+
+export type TodaySection = (typeof TODAY_SECTIONS)[number]["id"];
+
+export function isTodaySection(value: unknown): value is TodaySection {
+  return TODAY_SECTIONS.some(({ id }) => id === value);
+}
+
+function sectionFor(task: Task, day: string): TodaySection {
+  if (isTodaySection(task.todaySection)) return task.todaySection;
+  const reason = taskTodayReason(task, day);
+  return reason === "Overdue" || reason === "Reminder fired" ? "asap" : "anytime";
+}
+
+export function splitTodaySections(groups: TaskGroup[], day: string) {
+  const sections = TODAY_SECTIONS.map((section) => ({ ...section, groups: [] as TaskGroup[], count: 0 }));
+  for (const group of groups) {
+    const matchesBySection = new Map<TodaySection, Task[]>();
+    for (const task of group.matches) {
+      const id = sectionFor(task, day);
+      const matches = matchesBySection.get(id);
+      if (matches) matches.push(task);
+      else matchesBySection.set(id, [task]);
+    }
+    for (const section of sections) {
+      const matches = matchesBySection.get(section.id);
+      if (!matches) continue;
+      // A parent can appear as context in multiple sections, but each matching item is counted once.
+      section.groups.push({ ...group, matches });
+      section.count += matches.length;
+    }
+  }
+  return sections;
+}
+
 export function matchesTaskSearch(tasks: Task[], query: string, today = localDay()) {
   return parseTaskSearch(query).every((term) => term.exclude ? !tasks.some((task) => termMatches(task, term, today)) : tasks.some((task) => termMatches(task, term, today)));
 }
