@@ -1,0 +1,19 @@
+app/personal-dashboard/TaskCompletionReports.tsx
+  s_1d6f36a8c7a0bf::t_548e63c453de30 1-149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "b2164e4d647735afb8a216274e93988e679301cf",
+  "prompts": {},
+  "sessions": {
+    "s_1d6f36a8c7a0bf": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21906-70d4-7662-b21a-7a5822f2880f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Anit Babulal <anit.babulal@zoom.us>"
+    }
+  }
+}
