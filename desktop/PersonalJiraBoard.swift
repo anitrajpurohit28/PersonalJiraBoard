@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 import WebKit
 
 // The distributable app contains both the web application and a portable Node
@@ -387,6 +388,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 let files = response == .OK ? self.referencePaths(panel.urls) : []
                 if response == .OK && files.count != panel.urls.count { self.fileReply(id, ["error": "A selected item is no longer available. Please choose it again."]); return }
                 self.fileReply(id, ["files": files])
+            }
+        } else if action == "save-report" {
+            guard let text = body["text"] as? String, let name = body["name"] as? String,
+                  name.range(of: #"\A(?:monthly-completions|completed-tasks-[0-9]{4}-[0-9]{2}-[0-9]{2}-to-[0-9]{4}-[0-9]{2}-[0-9]{2})\.csv\z"#,
+                             options: .regularExpression) != nil else {
+                fileReply(id, ["error": "The report could not be exported."]); return
+            }
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.commaSeparatedText]
+            panel.nameFieldStringValue = name
+            panel.beginSheetModal(for: window) { [weak self] response in
+                guard let self else { return }
+                guard response == .OK, let destination = panel.url else {
+                    self.fileReply(id, ["saved": false]); return
+                }
+                do {
+                    try text.write(to: destination, atomically: true, encoding: .utf8)
+                    self.fileReply(id, ["saved": true])
+                } catch {
+                    self.fileReply(id, ["error": "The CSV could not be saved. Try a different location."])
+                }
             }
         } else if action == "resolve-drop" {
             let expected = body["names"] as? [String] ?? []

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -370,6 +371,24 @@ internal sealed class MainForm : Form
                     });
                     menu.Closed += (_, args) => { if (args.CloseReason != ToolStripDropDownCloseReason.ItemClicked) FileReply(id, new { files = Array.Empty<string>() }); };
                     menu.Show(Cursor.Position);
+                }));
+            } else if (action.GetString() == "save-report") {
+                if (!body.TryGetProperty("name", out var reportName) || reportName.GetString() is not string name
+                    || !Regex.IsMatch(name, @"\A(?:monthly-completions|completed-tasks-[0-9]{4}-[0-9]{2}-[0-9]{2}-to-[0-9]{4}-[0-9]{2}-[0-9]{2})\.csv\z")
+                    || !body.TryGetProperty("text", out var reportText) || reportText.GetString() is not string contents) {
+                    FileReply(id, new { error = "The report could not be exported." });
+                    return;
+                }
+                BeginInvoke((MethodInvoker)(() => {
+                    try {
+                        using var dialog = new SaveFileDialog { Title = "Export report", FileName = name, Filter = "CSV files (*.csv)|*.csv", DefaultExt = "csv" };
+                        if (dialog.ShowDialog(this) != DialogResult.OK) { FileReply(id, new { saved = false }); return; }
+                        File.WriteAllText(dialog.FileName, contents);
+                        FileReply(id, new { saved = true });
+                    } catch (Exception error) {
+                        WriteLog($"[windows] Report export failed: {error.Message}");
+                        FileReply(id, new { error = "The CSV could not be saved. Try a different location." });
+                    }
                 }));
             } else if (action.GetString() == "resolve-drop") {
                 var files = additionalObjects.OfType<CoreWebView2File>().Select(file => file.Path).Where(ExistingItem).Take(100).Select(ReferenceUrl).ToArray();

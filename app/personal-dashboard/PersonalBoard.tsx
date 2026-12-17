@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { settings, storageNamespace } from "../../config/settings.mjs";
 import { orderNamedOptions, uiSettings } from "../../config/ui-settings.mjs";
 import { COLUMNS, PRIORITY_OPTIONS, type Priority, type Status, type Task, type JiraSession } from "../../lib/task-types";
@@ -23,6 +23,7 @@ import { ReminderField } from "./ReminderField";
 import { TaskTags } from "./TaskTags";
 import { TagManager } from "./TagManager";
 import { TagFilters } from "./TagFilters";
+import { TaskCompletionReports } from "./TaskCompletionReports";
 import { useTaskSounds } from "./useTaskSounds";
 import { AppUpdates } from "./AppUpdates";
 import { ThemeToggle } from "./ThemeToggle";
@@ -32,7 +33,8 @@ import { TaskArea } from "./TaskArea";
 import { TaskProgressSlider } from "./TaskProgress";
 import type { TaskArea as Area, AreaSyncInfo } from "../../lib/task-areas";
 import type { TaskTag } from "../../lib/task-tags";
-import { pendingAreaCounts, completedTaskWeeks, countTasksByLevel, taskCountLabel } from "../../lib/board-summary";
+import { pendingAreaCounts, countTasksByLevel, taskCountLabel } from "../../lib/board-summary";
+import { completedTaskMonths, completionDay } from "../../lib/completion-report";
 import { reminderKey, remindersToFire } from "../../lib/task-reminders";
 import { boardSyncStatus } from "../../lib/board-sync";
 import { BOARD_UNDO_MS, type BoardUndo } from "../../lib/board-undo.mjs";
@@ -54,6 +56,7 @@ export default function PersonalBoard() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [tags, setTags] = useState<TaskTag[]>([]);
   const [showTags, setShowTags] = useState(false);
+  const [showReports, setShowReports] = useState(false);
   const [areas, setAreas] = useState<Area[]>([]);
   const [areaSync, setAreaSync] = useState<AreaSyncInfo | undefined>();
   const [areaId, setAreaId] = useState("");
@@ -69,6 +72,7 @@ export default function PersonalBoard() {
   const mutationInFlight = useRef(false);
   const [syncing, setSyncing] = useState(false);
   const [view, setView] = useState<BoardFilters["view"]>("active");
+  const [today, setToday] = useState(localDay);
   const [source, setSource] = useState<"all" | "jira" | "manual">("all");
   const [query, setQuery] = useState("");
   const [priority, setPriority] = useState("all");
@@ -207,10 +211,24 @@ export default function PersonalBoard() {
     };
     window.addEventListener("keydown", focusSearch); return () => window.removeEventListener("keydown", focusSearch);
   }, []);
+
+  useEffect(() => {
+    let timer: number;
+    function updateDay() {
+      const now = new Date();
+      setToday(localDay(now));
+      const midnight = new Date(now).setHours(24, 0, 0, 0);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(updateDay, Math.min(60_000, midnight - now.getTime()));
+    }
+    updateDay();
+    window.addEventListener("focus", updateDay);
+    return () => { window.clearTimeout(timer); window.removeEventListener("focus", updateDay); };
+  }, []);
+
   const displayTask = (group: TaskGroup) => group.parent || group.matches[0];
   const allGroups = groupBoardTasks(tasks);
   const filters = { source, priority, state: "all", query, tagIds, areaId };
-  const today = localDay();
   const activeGroups = filterTaskGroups(allGroups, { ...filters, view: "active" }, today);
   const doneGroups = filterTaskGroups(allGroups, { ...filters, view: "done" }, today);
   const todayGroups = filterTaskGroups(allGroups, { ...filters, view: "today" }, today);
@@ -224,8 +242,12 @@ export default function PersonalBoard() {
   const allSubtasksCollapsed = collapsibleGroups.length > 0 && collapsibleGroups.every((group) => collapsedSubtasks.has(collapseKey(group)));
   const visible = groups.flatMap((group) => selectableGroupTasks(group, expandedCompletedSubtasks.has(collapseKey(group)) && !collapsedSubtasks.has(collapseKey(group))));
   const countEntries = (rows: TaskGroup[]) => countTasksByLevel(rows.flatMap((group) => selectableGroupTasks(group, expandedCompletedSubtasks.has(collapseKey(group)) && !collapsedSubtasks.has(collapseKey(group)))));
-  const activeCount = countEntries(activeGroups), doneCount = countEntries(doneGroups), todayCount = countEntries(todayGroups);
-  const completedWeeks = view === "done" ? completedTaskWeeks(groups) : [];
+  const activeCount = countEntries(activeGroups), todayCount = countEntries(todayGroups);
+  const currentMonth = today.slice(0, 7);
+  const doneCount = useMemo(() => countTasksByLevel(tasks.filter((task) => (
+    task.archived && (task.areaId ?? "") === areaId && completionDay(task.completedAt)?.slice(0, 7) === currentMonth
+  ))), [tasks, areaId, currentMonth]);
+  const completedMonths = view === "done" ? completedTaskMonths(groups) : [];
   const checkedVisible = visible.filter((task) => checked.has(task.id));
   if (checkedVisible.length !== checked.size) setChecked(new Set(checkedVisible.map((task) => task.id)));
   const allChecked = visible.length > 0 && checkedVisible.length === visible.length;
@@ -486,7 +508,7 @@ export default function PersonalBoard() {
             <button type="button" className="view-filter" aria-pressed={view === "today"} onClick={() => setView("today")} title="Fired reminders, overdue tasks, and tasks due or planned for today across all areas. Main tasks – subtasks.">Today <span className="sidebar-count">{taskCountLabel(todayCount)}</span></button>
             <div className="sidebar-views" role="group" aria-label="Task views for the selected area">
               <button type="button" aria-pressed={view === "active"} onClick={() => setView("active")} title="Main tasks – subtasks">Active <span className="sidebar-count">{taskCountLabel(activeCount)}</span></button>
-              <button type="button" aria-pressed={view === "done"} onClick={() => setView("done")} title="Main tasks – subtasks">Done <span className="sidebar-count">{taskCountLabel(doneCount)}</span></button>
+              <button type="button" aria-pressed={view === "done"} onClick={() => setView("done")} title="Completed this month in the selected area. Main tasks – subtasks.">Done <span className="sidebar-count">{taskCountLabel(doneCount)}</span></button>
             </div>
             <button type="button" className="view-filter" aria-pressed={view === "reminders"} onClick={() => { resetFilters(); setView(view === "reminders" ? "active" : "reminders"); }} title="Show tasks with reminders across all areas">Reminders <span className="sidebar-count">({reminderCount})</span></button>
             <button type="button" className="view-filter" aria-pressed={view === "overdue"} onClick={() => { resetFilters(); setView(view === "overdue" ? "active" : "overdue"); }} title="Show overdue tasks across all areas">Overdue <span className="sidebar-count">({overdueCount})</span></button>
@@ -509,17 +531,17 @@ export default function PersonalBoard() {
                 {([['all', 'All tasks'], ['jira', 'Jira'], ['manual', 'Local']] as const).map(([id, label]) => <button key={id} aria-pressed={source === id} onClick={() => setSource(id)}>{label}</button>)}
               </div> : null}
             </div>
-            {tags.length ? <TagFilters tags={tags} selected={tagIds} onToggle={toggleTagFilter} onClear={() => setTagIds([])} /> : null}
-            <div className="toolbar-sort" title="Fired reminders always come first. Priority: High → Medium → Low, oldest first within each priority. Days: overdue first, then oldest first."><ChoiceButtons compact label={sort === "manual" ? "Sort · Manual" : "Sort"} value={sort} onChange={setSort} options={[{ id: "priority", name: "Priority" }, { id: "oldest", name: "Days" }]} /></div>
-
             <div className="toolbar-priority"><ChoiceButtons compact label="Priority" order={["All", ...uiSettings.priorityOrder]} value={priority} onChange={setPriority} options={[{ id: "all", name: "All" }, { id: "high", name: "High" }, { id: "3", name: "Medium" }, { id: "4", name: "Low" }]} /></div>
+            <div className="toolbar-sort" title="Fired reminders always come first. Priority: High → Medium → Low, oldest first within each priority. Days: overdue first, then oldest first."><ChoiceButtons compact label={sort === "manual" ? "Sort · Manual" : "Sort"} value={sort} onChange={setSort} options={[{ id: "priority", name: "Priority" }, { id: "oldest", name: "Days" }]} /></div>
+            {tags.length ? <TagFilters tags={tags} selected={tagIds} onToggle={toggleTagFilter} onClear={() => setTagIds([])} /> : null}
+            <button type="button" className="primary toolbar-reports" aria-haspopup="dialog" disabled={loading} onClick={() => setShowReports(true)}>Reports</button>
           </section>
 
           {view === "reminders" || view === "overdue" ? <div className="notice filtered-view"><span>{view === "overdue" ? "Unfinished overdue tasks across all areas" : "Tasks with reminders across all areas"} · using the selected sort. Parent tasks and subtasks stay together.</span>{view === "reminders" ? <button onClick={() => void enableNotifications()}>Enable desktop notifications</button> : null}<button onClick={() => setView("active")}>Back to Active</button></div> : null}
           {!available && session?.message ? <p className="notice" role="status">{session.message}</p> : null}
           {error ? <div className="notice error" role="alert"><span>{error}</span><button onClick={() => setError("")}>Dismiss</button></div> : null}
           {message ? <div className="notice" role="status"><span>{message}</span><button onClick={() => setMessage("")}>Dismiss</button></div> : null}
-          {undoAction && !selected && !showNew && queueTarget === null && !showAreas && !showTags && !showConnection ? <UndoNotice message={undoAction.message} onUndo={runUndo} busy={busy} floating /> : null}
+          {undoAction && !selected && !showNew && queueTarget === null && !showAreas && !showTags && !showReports && !showConnection ? <UndoNotice message={undoAction.message} onUndo={runUndo} busy={busy} floating /> : null}
 
           <section className="bulk-bar" aria-label="Bulk task actions" aria-busy={busy}>
             <label><input ref={selectAll} type="checkbox" checked={allChecked} disabled={busy || loading || !visible.length} title="Select matching tasks; hidden completed subtasks are excluded" onChange={() => setChecked(allChecked ? new Set() : new Set(visible.map((task) => task.id)))} /> Select all ({visible.length})</label>
@@ -537,7 +559,17 @@ export default function PersonalBoard() {
               {rows.map((group) => <TaskGroupCard key={group.key} group={group} onContextMenu={openTaskMenu} onSyncAttention={(task) => setQueueTarget(task.jiraKey)} filterSubtasks={tagIds.length > 0} onTagFilter={toggleTagFilter} completedSubtasksExpanded={expandedCompletedSubtasks.has(collapseKey(group))} onToggleCompletedSubtasks={() => toggleCompletedSubtasks(collapseKey(group))} subtasksCollapsed={collapsedSubtasks.has(collapseKey(group))} onToggleSubtasks={() => setSubtasksCollapsed([collapseKey(group)], !collapsedSubtasks.has(collapseKey(group)))} checked={checked} selectedId={selectedId} disabled={busy} onToggle={toggle} onOpen={(id) => { setError(""); setSelectedId(id); }} onMove={(task) => void move(task, task.archived ? "restore" : "done")} onDragStart={setDraggingId} onDragEnd={() => setDraggingId(null)} onSubtaskDrop={(before) => { if (!group.parent || tasks.find((task) => task.id === draggingId)?.parentKey !== group.parent.jiraKey) return false; void dropSubtask(group.parent.jiraKey, before); return true; }} onDrop={(event) => { event.preventDefault(); event.stopPropagation(); void drop(column, group.parent?.id); }} />)}
               {!rows.length ? <p className="column-empty">No tasks</p> : null}
             </section>;
-          })}</section> : view === "done" ? <section className="done-weeks" aria-label="Completed tasks">{completedWeeks.map((week) => <section className="done-week" key={week.key} aria-labelledby={`done-week-${week.key}`}><h2 id={`done-week-${week.key}`}>{week.label}<span title="Main tasks – subtasks">{taskCountLabel(countEntries(week.groups))}</span></h2><div className="done-list">{week.groups.map((group) => renderListGroup(group))}</div></section>)}</section> : view === "today" ? (
+          })}</section> : view === "done" ? (
+            <section className="done-months" aria-label="Completed tasks">
+              {completedMonths.map((month) => {
+                const headingId = `done-month-${month.key || "undated"}`;
+                return <section className="done-month" key={month.key} aria-labelledby={headingId}>
+                  <h2 id={headingId}>{month.label}<span title="Main tasks – subtasks">{taskCountLabel(countEntries(month.groups))}</span></h2>
+                  <div className="done-list">{month.groups.map((group) => renderListGroup(group))}</div>
+                </section>;
+              })}
+            </section>
+          ) : view === "today" ? (
             <TodaySections groups={groups} day={today} disabled={busy} onMove={moveToTodaySection} renderCard={renderListGroup} />
           ) : <section className="done-list" aria-label={view === "overdue" ? "Overdue tasks" : "Tasks with reminders"}>{groups.map((group) => renderListGroup(group))}</section>}
         </div>
@@ -545,6 +577,7 @@ export default function PersonalBoard() {
 
       {showAreas ? <AreaManager areas={areas} sync={areaSync} onChanged={refresh} onClose={() => setShowAreas(false)} /> : null}
       {showTags ? <TagManager tags={tags} onChanged={tagsChanged} onClose={() => setShowTags(false)} /> : null}
+      {showReports ? <TaskCompletionReports tasks={tasks} areas={areas} today={today} onClose={() => setShowReports(false)} onOpenTask={(id) => { setShowReports(false); setError(""); setSelectedId(id); }} /> : null}
       {showConnection ? <JiraConnection session={session} busy={connectingBusy} error={error} onClose={() => setShowConnection(false)} onConnect={connect} /> : null}
       {queueTarget !== null ? <SyncQueuePanel session={session} status={syncStatus.label} syncError={syncError} targetKey={queueTarget} syncing={syncing || Boolean(session?.syncing)} busy={connecting || connectingBusy} onClose={() => setQueueTarget(null)} onChanged={sync} onConnect={reconnect} onPause={() => void pauseSync()} onSync={() => void sync(true)} /> : null}
       {taskMenu && menuTask ? <TaskContextMenu key={menuTask.id} target={taskMenu} task={menuTask} session={session} areas={areas} onClose={() => setTaskMenu(null)} onOpen={() => { setError(""); setSelectedId(menuTask.id); }} onAddSubtask={() => { setParentTaskId(menuTask.id); setShowNew(true); }} onMove={(status) => void move(menuTask, status)} today={today} onPlanToday={(day) => void planToday(menuTask, day)} onSetArea={(id) => void moveTasksToArea([menuTask.id], id)} onUpdate={(payload) => void updateTask(menuTask, payload)} onDelete={() => {
