@@ -46,11 +46,11 @@ export function completedTaskMonths(groups: readonly TaskGroup[]) {
 }
 
 type DatedCompletion = { task: Task; day: string };
-export function datedCompletions(tasks: readonly Task[]) {
+export function datedCompletions(tasks: readonly Task[], areaId: string) {
   const dated: DatedCompletion[] = [];
   let undated = 0;
   for (const task of tasks) {
-    if (!task.archived) continue;
+    if (!task.archived || (task.areaId ?? "") !== areaId) continue;
     const day = completionDay(task.completedAt);
     if (day) dated.push({ task, day });
     else undated++;
@@ -114,11 +114,11 @@ export function completionCsv(rows: ReturnType<typeof completionRows>) {
   ]);
 }
 
-export function monthlyTotalsCsv(reports: ReturnType<typeof financialYearReports>) {
+export function monthlyTotalsCsv(reports: ReturnType<typeof financialYearReports>, areaName: string) {
   return formatCsv([
-    ["Financial year", "Month", "Completed"],
+    ["Area", "Financial year", "Month", "Completed"],
     ...reports.flatMap(({ year, months }) => months.map(({ label, count }, index) => [
-      `FY ${year}`, `${label} ${index < 9 ? year : year + 1}`, String(count),
+      areaName, `FY ${year}`, `${label} ${index < 9 ? year : year + 1}`, String(count),
     ])),
   ]);
 }

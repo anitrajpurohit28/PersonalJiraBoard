@@ -57,17 +57,20 @@ test('orphaned completed siblings are placed in their own months without losing 
  assert.ok(months.every(month=>month.groups[0].children.length===1));
 }));
 
-test('financial-year charts count local April through March and compare equivalent periods', () => zone('Asia/Kolkata', () => {
+test('financial-year charts count one area from local April through March and compare equivalent periods', () => zone('Asia/Kolkata', () => {
   const { dated, undated } = datedCompletions([
-    task(1, '2024-04-01'),
-    task(2, '2025-12-17'),
-    task(3, '2026-03-31T18:29:59Z'),
-    task(4, '2026-03-31T18:30:00Z'),
-    task(5, '2026-12-10', { parentKey: 'KAN-99', areaId: 'personal' }),
+    task(1, '2024-04-01', { areaId: 'work' }),
+    task(2, '2025-12-17', { areaId: 'work' }),
+    task(3, '2026-03-31T18:29:59Z', { areaId: 'work' }),
+    task(4, '2026-03-31T18:30:00Z', { areaId: 'work' }),
+    task(5, '2026-12-10', { parentKey: 'KAN-99', areaId: 'work' }),
     task(6, '2026-12-17', { areaId: 'work' }),
-    task(7, '2026-12-17', { archived: false }),
-    task(8, null),
-  ]);
+    task(7, '2026-12-17', { areaId: 'work', archived: false }),
+    task(8, null, { areaId: 'work' }),
+    task(9, '2026-12-10', { areaId: 'personal' }),
+    task(10, null, { areaId: 'personal' }),
+    task(11, '2023-04-01', { areaId: null }),
+  ], 'work');
   assert.equal(undated, 1);
   const reports = financialYearReports(dated, '2026-12-17');
   assert.deepEqual(reports.map(({ year, total }) => [year, total]), [[2026, 3], [2025, 2], [2024, 1]]);
@@ -78,23 +81,29 @@ test('financial-year charts count local April through March and compare equivale
   assert.equal(reports[1].months[11].count, 1);
   assert.deepEqual(reports[0].comparison, { difference: 2, previousTotal: 1 });
   assert.deepEqual(reports[1].comparison, { difference: 1, previousTotal: 1 });
-  assert.match(monthlyTotalsCsv(reports), /"FY 2026","Apr 2026","1"\r\n/);
-  assert.match(monthlyTotalsCsv(reports), /"FY 2026","Mar 2027","0"\r\n/);
+  const csv = monthlyTotalsCsv(reports, 'Work');
+  assert.ok(csv.startsWith('\uFEFF"Area","Financial year","Month","Completed"\r\n'));
+  assert.match(csv, /"Work","FY 2026","Apr 2026","1"\r\n/);
+  assert.match(csv, /"Work","FY 2026","Mar 2027","0"\r\n/);
 }));
 
 test('date-range reports include both endpoints and serialize the exact results to CSV', () => zone('UTC', () => {
-  const { dated } = datedCompletions([
+  const tasks = [
     task(1, '2026-04-01', { areaId: 'work', title: 'Draft "Q1", review' }),
-    task(2, '2026-04-02', { parentKey: 'KAN-1', title: '=1+1' }),
-    task(3, '2026-04-03'),
-    task(4, '2026-03-31'),
-  ]);
+    task(2, '2026-04-02', { areaId: 'work', parentKey: 'KAN-1', title: '=1+1' }),
+    task(3, '2026-04-03', { areaId: 'work' }),
+    task(4, '2026-03-31', { areaId: 'work' }),
+    task(5, '2026-04-02', { areaId: null }),
+    task(6, '2026-04-02', { areaId: 'personal' }),
+  ];
+  const { dated } = datedCompletions(tasks, 'work');
+  assert.deepEqual(datedCompletions(tasks, '').dated.map(({ task }) => task.id), [5]);
   const areas = new Map([['work', 'Work']]);
   const rows = completionRows(dated, '2026-04-01', '2026-04-02', areas);
-  assert.deepEqual(rows.map(({ id, area, type }) => [id, area, type]), [[2, 'Unassigned', 'Subtask'], [1, 'Work', 'Main task']]);
+  assert.deepEqual(rows.map(({ id, area, type }) => [id, area, type]), [[2, 'Work', 'Subtask'], [1, 'Work', 'Main task']]);
   assert.deepEqual(completionRows(dated, '2026-04-01', '2026-04-01', areas).map(({ id }) => id), [1]);
   assert.equal(completionCsv(rows),
     '\uFEFF"Completed","Task","Area","Type","Jira key"\r\n' +
-    '"2026-04-02","\'=1+1","Unassigned","Subtask","KAN-2"\r\n' +
+    '"2026-04-02","\'=1+1","Work","Subtask","KAN-2"\r\n' +
     '"2026-04-01","Draft ""Q1"", review","Work","Main task","KAN-1"\r\n');
 }));

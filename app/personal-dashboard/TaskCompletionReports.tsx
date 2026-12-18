@@ -3,7 +3,7 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import { completionCsv, completionRows, datedCompletions, financialYearReports, monthlyTotalsCsv } from "../../lib/completion-report";
 import type { Task } from "../../lib/task-types";
-import type { TaskArea } from "../../lib/task-areas";
+import { areaChoices, type TaskArea } from "../../lib/task-areas";
 import { hasNativeFiles, nativeFiles } from "./native-local-files";
 import { TaskModal } from "./TaskModal";
 
@@ -48,23 +48,30 @@ function YearChart({ report, maxCount }: { report: FinancialYearReport; maxCount
   );
 }
 
-export function TaskCompletionReports({ tasks, areas, today, onClose, onOpenTask }: {
+export function TaskCompletionReports({ tasks, areas, initialAreaId, today, onClose, onOpenTask }: {
   tasks: readonly Task[];
   areas: readonly TaskArea[];
+  initialAreaId: string;
   today: string;
   onClose: () => void;
   onOpenTask: (id: number) => void;
 }) {
   const [view, setView] = useState<"monthly" | "tasks">("monthly");
-  const [from, setFrom] = useState(`${today.slice(0, 7)}-01`);
-  const [to, setTo] = useState(today);
+  const [selectedAreaId, setSelectedAreaId] = useState(initialAreaId);
+  const [fromDate, setFromDate] = useState<string | null>(null);
+  const [toDate, setToDate] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportMessage, setExportMessage] = useState("");
   const [exportError, setExportError] = useState("");
-  const { dated, undated } = useMemo(() => datedCompletions(tasks), [tasks]);
+  const areaNames = useMemo(() => new Map(areaChoices(areas).map((area) => [area.id, area.name])), [areas]);
+  const areaId = areaNames.has(selectedAreaId) ? selectedAreaId : "";
+  const areaName = areaNames.get(areaId) ?? "Unassigned";
+  const { dated, undated } = useMemo(() => datedCompletions(tasks, areaId), [tasks, areaId]);
   const reports = useMemo(() => financialYearReports(dated, today), [dated, today]);
-  const areaNames = useMemo(() => new Map(areas.map((area) => [area.id, area.name])), [areas]);
   const maxCount = reports.reduce((max, { months }) => Math.max(max, ...months.map((month) => month.count)), 1);
+  const latestCompletion = dated[0]?.day ?? today;
+  const from = fromDate ?? dated.at(-1)?.day ?? today;
+  const to = toDate ?? (latestCompletion > today ? latestCompletion : today);
   const validRange = Boolean(from && to && from <= to);
   const rows = useMemo(() => validRange && view === "tasks" ? completionRows(dated, from, to, areaNames) : [], [dated, from, to, areaNames, validRange, view]);
   const canExport = view === "monthly" ? dated.length > 0 : rows.length > 0;
@@ -74,12 +81,20 @@ export function TaskCompletionReports({ tasks, areas, today, onClose, onOpenTask
     setExportError("");
   }
 
+  function selectArea(id: string) {
+    if (id === areaId) return;
+    setSelectedAreaId(id);
+    setFromDate(null);
+    setToDate(null);
+    clearExportStatus();
+  }
+
   async function exportCsv() {
     clearExportStatus();
     setExporting(true);
     try {
       const name = view === "monthly" ? "monthly-completions.csv" : `completed-tasks-${from}-to-${to}.csv`;
-      const text = view === "monthly" ? monthlyTotalsCsv(reports) : completionCsv(rows);
+      const text = view === "monthly" ? monthlyTotalsCsv(reports, areaName) : completionCsv(rows);
       if (hasNativeFiles()) {
         const result = await nativeFiles("save-report", { name, text });
         if (result.saved) setExportMessage("CSV saved.");
@@ -101,7 +116,15 @@ export function TaskCompletionReports({ tasks, areas, today, onClose, onOpenTask
   }
 
   return (
-    <TaskModal title="Reports" onClose={onClose} busy={exporting}>
+    <TaskModal title="Reports" onClose={onClose} busy={exporting} headerContent={
+      <div className="area-options report-areas" role="group" aria-label="Report areas">
+        {Array.from(areaNames, ([id, name]) => (
+          <button type="button" key={id} title={name} disabled={exporting} aria-pressed={areaId === id} onClick={() => selectArea(id)}>
+            <span className="area-name">{name}</span>
+          </button>
+        ))}
+      </div>
+    }>
       <div className="completion-reports">
         <div className="report-tools">
           <div className="segmented report-views" role="group" aria-label="Report view">
@@ -112,7 +135,6 @@ export function TaskCompletionReports({ tasks, areas, today, onClose, onOpenTask
         </div>
         {exportMessage ? <p className="notice" role="status">{exportMessage}</p> : null}
         {exportError ? <p className="notice error" role="alert">{exportError}</p> : null}
-        <p className="report-note">Includes completed main tasks and subtasks across all areas.</p>
         {undated ? <p className="report-note">{numberFormat.format(undated)} {undated === 1 ? "task has" : "tasks have"} no completion date and {undated === 1 ? "is" : "are"} omitted from date reports.</p> : null}
 
         {view === "monthly" ? (
@@ -122,8 +144,8 @@ export function TaskCompletionReports({ tasks, areas, today, onClose, onOpenTask
         ) : (
           <section aria-label="Completed tasks by date">
             <div className="report-dates">
-              <label>From<input type="date" required value={from} disabled={exporting} onChange={(event) => { setFrom(event.target.value); clearExportStatus(); }} /></label>
-              <label>To<input type="date" required value={to} disabled={exporting} onChange={(event) => { setTo(event.target.value); clearExportStatus(); }} /></label>
+              <label>From<input type="date" required value={from} disabled={exporting} onChange={(event) => { setFromDate(event.target.value); clearExportStatus(); }} /></label>
+              <label>To<input type="date" required value={to} disabled={exporting} onChange={(event) => { setToDate(event.target.value); clearExportStatus(); }} /></label>
             </div>
             {!validRange ? <p className="notice error" role="alert">{from && to ? "The To date must be on or after the From date." : "Choose both dates."}</p> : (
               <>

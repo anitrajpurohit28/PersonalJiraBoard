@@ -31,7 +31,7 @@ export function areaCreationStatement(id: string, area: ReturnType<typeof parseA
     VALUES (?, ?, ?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM personal_areas))`, params: [id, area.name, area.nameKey] };
 }
 // Unassigned is virtual at rank zero; signed ranks let it move with the other tabs.
-export function areaChoices(areas: TaskArea[]) {
+export function areaChoices(areas: readonly TaskArea[]) {
   const index=areas.findIndex(area=>(area.sortOrder??0)>=0),choices=[...areas];
   choices.splice(index<0?choices.length:index,0,{id:"",name:"Unassigned"});
   return choices;
