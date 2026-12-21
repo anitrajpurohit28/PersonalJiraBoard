@@ -18,6 +18,13 @@ const reserved = new Set(["a", "c", "q", "v", "x", "z"]);
 export function validTagShortcut(key: string): boolean {
   return /^[a-z0-9=\-]$/.test(key) && !reserved.has(key);
 }
+export function boardTagShortcut({ shortcut }: TaskTag) {
+  // Keep existing F and N assignments available in task editors.
+  return shortcut && shortcut !== "f" && shortcut !== "n" && validTagShortcut(shortcut) ? shortcut : null;
+}
+export function isBoardControlKey(key: string) {
+  return ["n", "t", "a", "d", "r"].includes(key.toLowerCase());
+}
 export function parseTag(value: unknown) {
   const input = value as { name?: unknown; shortcut?: unknown } | null;
   const name = typeof input?.name === "string" ? input.name.normalize("NFKC").trim().replace(/\s+/g, " ") : "";

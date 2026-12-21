@@ -320,15 +320,17 @@ internal sealed class MainForm : Form
                 >= 0x30 and <= 0x39 => ((char)eventArgs.KeyCode).ToString(),
                 0xBD => "-", 0xBB => "=", _ => "",
             };
-            var isTag = tagShortcutKeys.Contains(key);
-            if (!isTag && key != "f") return;
+            // Deliver shared keys to the page so the open view can choose the action.
+            var navigationKey = key is "t" or "d" or "r";
+            var isTag = !navigationKey && tagShortcutKeys.Contains(key);
+            if (!isTag && !navigationKey && key is not ("f" or "n")) return;
             // Handle before returning to Chromium, then dispatch outside the synchronous callback.
             eventArgs.Handled = true;
             eventArgs.SuppressKeyPress = true;
             if (!heldKeys.Add(eventArgs.KeyCode)) return;
             var script = isTag
                 ? $"window.dispatchEvent(new CustomEvent('task-board-tag-shortcut', {{ detail: {JsonSerializer.Serialize(key)} }}))"
-                : "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }))";
+                : $"window.dispatchEvent(new KeyboardEvent('keydown', {{ key: {JsonSerializer.Serialize(key)}, ctrlKey: true, bubbles: true }}))";
             BeginInvoke((MethodInvoker)(async () =>
             {
                 if (closing || webView.CoreWebView2 is null) return;

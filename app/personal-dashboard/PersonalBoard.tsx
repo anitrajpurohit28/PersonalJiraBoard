@@ -53,6 +53,7 @@ async function fetchTasks(): Promise<Task[]> {
 export default function PersonalBoard() {
   const [detailPosition, toggleDetailPosition] = useDetailPosition();
   const searchInput = useRef<HTMLInputElement>(null);
+  const boardTools = useRef<HTMLElement>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [tags, setTags] = useState<TaskTag[]>([]);
   const [showTags, setShowTags] = useState(false);
@@ -202,14 +203,23 @@ export default function PersonalBoard() {
   }, [tasks, refresh, sounds]);
 
   useEffect(() => {
-    const focusSearch = (event: KeyboardEvent) => {
-      if (document.querySelector("dialog[open]")) return;
+    const handleBoardShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
       const typing = event.target instanceof HTMLElement && Boolean(event.target.closest("input,textarea,select,[contenteditable=true]"));
+      const key = event.key.toLowerCase();
+      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && /^[a-z]$/.test(key) && (key !== "a" || !typing)) {
+        const button = boardTools.current?.querySelector<HTMLButtonElement>(`button[aria-keyshortcuts="Control+${key.toUpperCase()}"]`);
+        if (button && !button.disabled) {
+          event.preventDefault();
+          if (!event.repeat) button.click();
+          return;
+        }
+      }
       if (((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") || (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey && !event.altKey)) {
         event.preventDefault(); searchInput.current?.focus(); searchInput.current?.select();
       }
     };
-    window.addEventListener("keydown", focusSearch); return () => window.removeEventListener("keydown", focusSearch);
+    window.addEventListener("keydown", handleBoardShortcut); return () => window.removeEventListener("keydown", handleBoardShortcut);
   }, []);
 
   useEffect(() => {
@@ -339,7 +349,7 @@ export default function PersonalBoard() {
     setTagIds((current) => current.includes(id) ? current.filter((tagId) => tagId !== id) : [...current, id]);
   }
   async function setTaskTag(task: Task, id: string, assigned: boolean) {
-    // Keep rapid shortcut presses in order; adding one tag never replaces another.
+    // Keep tag updates in order so each response reflects the saved catalog.
     tagWrites.current = tagWrites.current.then(async () => {
       setTaggingId(task.id);
       try {
@@ -501,16 +511,16 @@ export default function PersonalBoard() {
 
       <div className="board-layout">
         <aside className="board-sidebar" aria-label="Board sidebar">
-          <nav className="board-tools" aria-label="Board tools">
-            <button type="button" className="primary sidebar-create" disabled={!available || busy} title={!available ? "Connect Jira once to cache your task fields" : "Create a task, online or offline"} onClick={() => { setError(""); setParentTaskId(null); setShowNew(true); }}>
-              <span className="sidebar-plus" aria-hidden="true">+</span> New task
+          <nav ref={boardTools} className="board-tools" aria-label="Board tools">
+            <button type="button" className="primary sidebar-create" aria-keyshortcuts="Control+N" disabled={!available || busy} title={!available ? "Connect Jira once to cache your task fields" : "New task (Ctrl+N)"} onClick={() => { setError(""); setParentTaskId(null); setShowNew(true); }}>
+              <span className="sidebar-plus" aria-hidden="true">+</span> <span>New task <span aria-hidden="true">(n)</span></span>
             </button>
-            <button type="button" className="view-filter" aria-pressed={view === "today"} onClick={() => setView("today")} title="Fired reminders, overdue tasks, and tasks due or planned for today across all areas. Main tasks – subtasks.">Today <span className="sidebar-count">{taskCountLabel(todayCount)}</span></button>
+            <button type="button" className="view-filter" aria-keyshortcuts="Control+T" aria-pressed={view === "today"} onClick={() => setView("today")} title="Today (Ctrl+T) · Fired reminders, overdue tasks, and tasks due or planned for today across all areas."><span>Today <span aria-hidden="true">(t)</span></span> <span className="sidebar-count">{taskCountLabel(todayCount)}</span></button>
             <div className="sidebar-views" role="group" aria-label="Task views for the selected area">
-              <button type="button" aria-pressed={view === "active"} onClick={() => setView("active")} title="Main tasks – subtasks">Active <span className="sidebar-count">{taskCountLabel(activeCount)}</span></button>
-              <button type="button" aria-pressed={view === "done"} onClick={() => setView("done")} title="Completed this month in the selected area. Main tasks – subtasks.">Done <span className="sidebar-count">{taskCountLabel(doneCount)}</span></button>
+              <button type="button" aria-keyshortcuts="Control+A" aria-pressed={view === "active"} onClick={() => setView("active")} title="Active (Ctrl+A) · Main tasks – subtasks"><span>Active <span aria-hidden="true">(a)</span></span> <span className="sidebar-count">{taskCountLabel(activeCount)}</span></button>
+              <button type="button" aria-keyshortcuts="Control+D" aria-pressed={view === "done"} onClick={() => setView("done")} title="Done (Ctrl+D) · Completed this month in the selected area. Main tasks – subtasks."><span>Done <span aria-hidden="true">(d)</span></span> <span className="sidebar-count">{taskCountLabel(doneCount)}</span></button>
             </div>
-            <button type="button" className="sidebar-reports" aria-haspopup="dialog" disabled={loading} onClick={() => setShowReports(true)}>Reports</button>
+            <button type="button" className="sidebar-reports" aria-keyshortcuts="Control+R" aria-haspopup="dialog" title="Reports (Ctrl+R)" disabled={loading} onClick={() => setShowReports(true)}><span>Reports <span aria-hidden="true">(r)</span></span></button>
             <button type="button" className="view-filter" aria-pressed={view === "reminders"} onClick={() => { resetFilters(); setView(view === "reminders" ? "active" : "reminders"); }} title="Show tasks with reminders across all areas">Reminders <span className="sidebar-count">({reminderCount})</span></button>
             <button type="button" className="view-filter" aria-pressed={view === "overdue"} onClick={() => { resetFilters(); setView(view === "overdue" ? "active" : "overdue"); }} title="Show overdue tasks across all areas">Overdue <span className="sidebar-count">({overdueCount})</span></button>
             <button type="button" onClick={toggleDetailPosition} aria-label={`Open task details in ${detailPosition === "right" ? "the center" : "the right side"}`} title="Remembered on this device">Details: {detailPosition === "right" ? "Right" : "Center"}</button>
@@ -533,8 +543,8 @@ export default function PersonalBoard() {
               </div> : null}
             </div>
             <div className="toolbar-priority"><ChoiceButtons compact label="Priority" order={["All", ...uiSettings.priorityOrder]} value={priority} onChange={setPriority} options={[{ id: "all", name: "All" }, { id: "high", name: "High" }, { id: "3", name: "Medium" }, { id: "4", name: "Low" }]} /></div>
-            <div className="toolbar-sort" title="Fired reminders always come first. Priority: High → Medium → Low, oldest first within each priority. Days: overdue first, then oldest first."><ChoiceButtons compact label={sort === "manual" ? "Sort · Manual" : "Sort"} value={sort} onChange={setSort} options={[{ id: "priority", name: "Priority" }, { id: "oldest", name: "Days" }]} /></div>
-            {tags.length ? <TagFilters tags={tags} selected={tagIds} onToggle={toggleTagFilter} onClear={() => setTagIds([])} /> : null}
+            <div className="toolbar-sort" title="Click the selected sort again to return to your manual order. Fired reminders always come first."><ChoiceButtons compact label={sort === "manual" ? "Sort · Manual" : "Sort"} value={sort} onChange={(value) => setSort(value === sort ? "manual" : value)} options={[{ id: "priority", name: "Priority" }, { id: "oldest", name: "Days" }]} /></div>
+            {tags.length ? <TagFilters tags={tags} selected={tagIds} onToggle={toggleTagFilter} onClear={() => setTagIds([])} shortcutsEnabled={selectedId === null && !showNew && !showTags && !showAreas && !showReports && !showConnection && queueTarget === null} /> : null}
           </section>
 
           {view === "reminders" || view === "overdue" ? <div className="notice filtered-view"><span>{view === "overdue" ? "Unfinished overdue tasks across all areas" : "Tasks with reminders across all areas"} · using the selected sort. Parent tasks and subtasks stay together.</span>{view === "reminders" ? <button onClick={() => void enableNotifications()}>Enable desktop notifications</button> : null}<button onClick={() => setView("active")}>Back to Active</button></div> : null}

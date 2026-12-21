@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { personalTagSchema, parseTag, parseTagIds, tagForShortcut, taskTagAliasStatements, taskTagAssignment, tagCreationStatement, tagOrderClause, tagOrderMigration, parseTagOrder, tagOrderStatements } from "../lib/task-tags.ts";
+import { boardTagShortcut, personalTagSchema, parseTag, parseTagIds, tagForShortcut, taskTagAliasStatements, taskTagAssignment, tagCreationStatement, tagOrderClause, tagOrderMigration, parseTagOrder, tagOrderStatements } from "../lib/task-tags.ts";
 import { jiraCacheChanges } from "../lib/jira-cache-changes.mjs";
 
 function database(file = ":memory:") {
@@ -52,6 +52,21 @@ test("Cmd/Ctrl shortcuts match only assigned keys, avoid typing, repeats and sta
   assert.equal(tagForShortcut(tags, event).id, "work");
   assert.equal(tagForShortcut(tags, { ...event, key: "W", metaKey: false, ctrlKey: true }).id, "work");
   for (const change of [{ metaKey: false }, { altKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }, { key: "q" }, { key: "a" }, { key: "s" }]) assert.equal(tagForShortcut(tags, { ...event, ...change }), undefined);
+});
+
+test("board tag bindings leave search and New task available and preserve editor assignments", () => {
+  const tags = [
+    { id: "tasks", name: "Tasks", shortcut: "t" },
+    { id: "finance", name: "Finance", shortcut: "f" },
+    { id: "next", name: "Next", shortcut: "n" },
+  ];
+  const control = { ctrlKey: true, metaKey: false, altKey: false, shiftKey: false };
+  const boardTags = tags.filter(boardTagShortcut);
+  assert.equal(tagForShortcut(boardTags, { ...control, key: "t" })?.id, "tasks");
+  for (const key of ["f", "n"]) {
+    assert.equal(tagForShortcut(boardTags, { ...control, key }), undefined);
+    assert.equal(tagForShortcut(tags, { ...control, key })?.shortcut, key);
+  }
 });
 
 test("task tags persist across reopening, rename everywhere and add idempotently without changing other tags", () => {

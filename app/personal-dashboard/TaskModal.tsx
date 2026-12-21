@@ -1,10 +1,15 @@
 "use client";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import type { DetailPosition } from "./useDetailPosition";
 
-export function TaskModal({ title, children, headerContent, onClose, busy, position = "center", onTogglePosition, compact }: { title: string; children: ReactNode; headerContent?: ReactNode; onClose: () => void; busy: boolean; position?: DetailPosition; onTogglePosition?: () => void; compact?: boolean }) {
+export function TaskModal({ title, children, headerContent, initialFocus, onClose, busy, position = "center", onTogglePosition, compact }: { title: string; children: ReactNode; headerContent?: ReactNode; initialFocus?: RefObject<HTMLElement | null>; onClose: () => void; busy: boolean; position?: DetailPosition; onTogglePosition?: () => void; compact?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => dialog?.close(); }, []);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+  useEffect(() => { initialFocus?.current?.focus(); }, [initialFocus]);
   return (
     <dialog ref={ref} className={`task-modal task-modal-${position}${compact ? " task-modal-compact" : ""}`} aria-label={title}
       onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}

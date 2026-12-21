@@ -131,18 +131,21 @@ private let expectedBoardProtocolVersion = runtimeSettings.appProtocolVersion
 private let expectedJiraHelperProtocolVersion = runtimeSettings.helperProtocolVersion
 
 // Native key equivalents run before WebKit or window commands. Only the
-// shortcuts advertised by the open task are intercepted, including Cmd-W.
+// advertised tag shortcuts are intercepted, including Cmd-W.
 private final class TagShortcutWebView: WKWebView {
     var tagShortcutKeys = Set<String>()
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if event.type == .keyDown, modifiers == .command,
+        if event.type == .keyDown, modifiers == .command || modifiers == .control,
            let key = event.charactersIgnoringModifiers?.lowercased(), tagShortcutKeys.contains(key) {
             if !event.isARepeat,
                let encoded = try? JSONSerialization.data(withJSONObject: key, options: [.fragmentsAllowed]),
                let json = String(data: encoded, encoding: .utf8) {
-                evaluateJavaScript("window.dispatchEvent(new CustomEvent('task-board-tag-shortcut', {detail: \(json)}))", completionHandler: nil)
+                let script = modifiers == .control
+                    ? "window.dispatchEvent(new KeyboardEvent('keydown', {key: \(json), ctrlKey: true, bubbles: true, cancelable: true}))"
+                    : "window.dispatchEvent(new CustomEvent('task-board-tag-shortcut', {detail: \(json)}))"
+                evaluateJavaScript(script, completionHandler: nil)
             }
             return true
         }

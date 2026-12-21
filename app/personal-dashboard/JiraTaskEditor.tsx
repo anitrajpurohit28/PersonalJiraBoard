@@ -119,6 +119,7 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
   const [target, setTarget] = useState("");
   const [transitionFields, setTransitionFields] = useState<Record<string, unknown>>({});
   const form = useRef<HTMLFormElement>(null);
+  const titleInput = useRef<HTMLInputElement>(null);
   const [validationError, setValidationError] = useState("");
   const [closing, setClosing] = useState(false);
   const [children, setChildren] = useState<Array<{ requestId: string; fields: Record<string, unknown>; completionPercent?: number }>>([]);
@@ -296,12 +297,27 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
   const currentStatus = context?.issue?.fields.status as { id?: string; name?: string } | undefined;
   const currentStatusId = String(currentStatus?.id || task?.jiraStatusId || "current");
   const reminderControl = <ReminderField value={task?.archived && !target ? "" : notifyAt} onChange={setNotifyAt} fired={Boolean(task?.notifyFired && task.notifyAt && localDateTime(task.notifyAt) === notifyAt)} formId={formId} disabled={fieldBusy || loading || Boolean(task?.archived && !target) || transition?.to.category === "done"} />;
+  const tagControl = <TaskTags
+    tags={tags}
+    selected={task ? (task.tags || []).map((tag) => tag.id) : newTagIds ?? inheritedTagIds}
+    onManage={onManageTags}
+    shortcutsEnabled={tagShortcutsEnabled}
+    disabled={task ? taggingId === task.id : busy || closing}
+    onChange={(id, assigned) => {
+      if (task) onSetTaskTag(task, id, assigned);
+      else if (!busy && !closing) setNewTagIds((current) => {
+        const selected = current ?? inheritedTagIds;
+        return assigned ? [...new Set([...selected, id])] : selected.filter((item) => item !== id);
+      });
+    }}
+  />;
   const formActions = <div className="form-actions">{task ? <span className={`save-status save-${autosave.state}`} role="status">{autosave.state === "saving" ? "Saving…" : autosave.state === "error" ? "Not saved · fix the error and retry" : autosave.state === "unsaved" ? "Unsaved changes" : "Changes saved automatically"}</span> : <button type="button" disabled={busy} onClick={onClose}>Cancel</button>}<button type="submit" form={formId} className="primary" disabled={closing || loading || (children.length > 0 && !childContext) || (!task && (!context || Boolean(loadError) || !available))}>{closing ? "Saving…" : task ? autosave.state === "error" ? "Retry save" : "Done" : parentTask ? "Create subtask" : "Create task"}</button></div>;
-  if (quickAdd) return <TaskModal title="New task" onClose={onClose} busy={busy || closing} compact>
+  if (quickAdd) return <TaskModal title="New task" onClose={onClose} busy={busy || closing} initialFocus={titleInput} compact>
     <form ref={form} onSubmit={submit}>
       {serverError || loadError || validationError ? <p className="notice error" role="alert">{loadError || serverError || validationError}</p> : null}
-      <label>Title<input autoFocus required maxLength={255} value={String(values.summary || "")} disabled={busy || closing} onChange={(event) => setValues((current) => ({ ...current, summary: event.target.value }))} /></label>
+      <label>Title<input ref={titleInput} required maxLength={255} value={String(values.summary || "")} disabled={busy || closing} onChange={(event) => setValues((current) => ({ ...current, summary: event.target.value }))} /></label>
       <p className="muted quick-task-area">{areas.find((area) => area.id === newAreaId)?.name || "Unassigned"}</p>
+      {tagControl}
       <div className="form-actions quick-task-actions">
         <button type="button" disabled={busy || closing} onClick={() => { setValidationError(""); setFullCreate(true); }}>More details</button>
         <button type="button" disabled={busy || closing} onClick={onClose}>Cancel</button>
@@ -346,7 +362,7 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
       {requiredTransitionFields.map((field) => <JiraFieldInput key={field.fieldId} field={field} value={transitionFields[field.fieldId]} accountId={context?.accountId || ""} disabled={busy} onChange={(value) => setTransitionFields((current) => ({ ...current, [field.fieldId]: value }))} />)}
       </fieldset>
       <TaskArea areas={areas} value={task ? task.areaId : isSubtask ? (parentTask || tasks.find((row) => row.jiraKey === values.parent))?.areaId || null : newAreaId} inherited={isSubtask} disabled={busy} onManage={onManageAreas} onChange={(id) => { if (task) onSetArea(task, id); else setNewAreaId(id); }} />
-      <TaskTags tags={tags} selected={task ? (task.tags || []).map((tag) => tag.id) : newTagIds ?? inheritedTagIds} onManage={onManageTags} shortcutsEnabled={tagShortcutsEnabled} disabled={task ? taggingId === task.id : busy} onChange={(id, assigned) => { if (task) onSetTaskTag(task, id, assigned); else if (!busy) setNewTagIds((current) => assigned ? [...new Set([...(current ?? inheritedTagIds), id])] : (current ?? inheritedTagIds).filter((item) => item !== id)); }} />
+      {tagControl}
       {!task && !isSubtask && context?.issueTypes?.some((type) => type.subtask) ? <section className="subtasks-section"><h3>Subtasks</h3>{children.map((child, index) => <fieldset className="subtask-draft" key={child.requestId} disabled={busy}><div className="section-heading"><strong>Subtask {index + 1}</strong><button type="button" className="danger" onClick={() => setChildren((current) => current.filter((entry) => entry.requestId !== child.requestId))}>Remove subtask</button></div>
         <TaskProgressSlider
           value={child.completionPercent ?? 0}
