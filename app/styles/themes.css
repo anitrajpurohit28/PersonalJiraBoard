@@ -9,6 +9,10 @@
   --warning-bg: #fff5e8; --warning-text: #80601e; --warning-border: #e3b384;
   --danger-bg: #fff1ef; --danger-text: #a13b32; --danger-border: #e2b7b1; --danger-hover: #ffe9e4;
   --info-bg: #edf3ff; --info-border: #dbe7fc;
+  --panel-shadow: 0 2px 4px #22365208, 0 8px 24px #22365206;
+  --card-shadow: 0 1px 3px #2236520d;
+  --card-hover-shadow: 0 4px 12px #2236521c;
+  --dialog-shadow: 0 24px 64px #1727412e;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -21,6 +25,10 @@
   --warning-bg: #3e3321; --warning-text: #edcd96; --warning-border: #8d7042;
   --danger-bg: #402a2d; --danger-text: #f2b0a9; --danger-border: #945e60; --danger-hover: #4d3135;
   --info-bg: #243850; --info-border: #4b6587;
+  --panel-shadow: 0 2px 4px #0c111935, 0 8px 24px #0c111921;
+  --card-shadow: 0 1px 3px #0c111940;
+  --card-hover-shadow: 0 4px 12px #070c144d;
+  --dialog-shadow: 0 24px 64px #070b1480;
 }
 
 :root[data-theme="dark"] .priority-surface-1, :root[data-theme="dark"] .priority-surface-2 { --card-bg: #38282d; --card-border: #986069; --card-accent: #ed958e; }

@@ -3,6 +3,8 @@ import { randomUUID, createHash } from "node:crypto";
 import { readAreaCatalog, areaNameKey, areaOptionId, issueAreaGroups } from "../lib/jira-areas.mjs";
 import { configurationId } from "../config/settings.mjs";
 import { workspaceStore } from "./jira-store.mjs";
+import { localDraftWorkspace, prepareLocalDraftsForJira } from "./local-mode.mjs";
+import { personalSchedule } from "./jira-schedule.mjs";
 import { boardUndoExpired, readBoardUndo } from "../lib/board-undo.mjs";
 import { adfText, inheritedPriority, comparableField, jiraError, MAX_ATTACHMENT_BYTES, personalFields, validLocalKey, validTaskKey, toAdf } from "../lib/jira-fields.mjs";
 
@@ -11,13 +13,13 @@ const uuid = (value) => typeof value === "string" && /^[a-f0-9-]{36}$/i.test(val
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const retryable = (error) => error.retryable || error.status >= 500 || error.status === 429;
 const changesWorkflow = (payload) => Boolean(payload.targetStatusId || payload.targetColumnId || payload.action);
-const freshState = () => ({ version: 1, configId: configurationId, revision: 1, tagCatalog: emptyTagCatalog(), tagsMigrated: false, areasMigrated: false, areaMessage: "", profile: null, issues: {}, createContexts: {}, editContexts: {}, details: {}, queue: [], aliases: {}, itemAliases: {}, deletedKeys: [], recentCreates: {}, requests: {}, lastSyncedAt: null });
+const freshState = () => ({ version: 1, configId: configurationId, revision: 1, syncMode: "normal", tagCatalog: emptyTagCatalog(), tagsMigrated: false, areasMigrated: false, areaMessage: "", profile: null, issues: {}, createContexts: {}, editContexts: {}, details: {}, legacySchedules: {}, queue: [], aliases: {}, itemAliases: {}, deletedKeys: [], recentCreates: {}, requests: {}, lastSyncedAt: null });
 const workflowStatuses = (profile) => {
   const board = profile?.metadata.columns?.flatMap((column) => column.statuses) || [];
   return board.length ? board : profile?.metadata.statuses || [];
 };
 const workflowSignature = (profile) => JSON.stringify(workflowStatuses(profile).map(({ id, name, category }) => ({ id, name, category })));
-const operationLabels = { area: "Sync task Area", labels: "Sync task tags", "tag-catalog": "Back up tag list to Jira", create: "Create task", update: "Update task", delete: "Delete task", "comment-add": "Add comment", "comment-edit": "Edit comment", "comment-delete": "Delete comment", "attachment-add": "Upload attachment", "attachment-delete": "Delete attachment", "link-add": "Link tasks", "link-delete": "Remove issue link" };
+const operationLabels = { area: "Sync task Area", labels: "Sync task tags", schedule: "Sync task schedule", "tag-catalog": "Back up tag list to Jira", create: "Create task", update: "Update task", delete: "Delete task", "comment-add": "Add comment", "comment-edit": "Edit comment", "comment-delete": "Delete comment", "attachment-add": "Upload attachment", "attachment-delete": "Delete attachment", "link-add": "Link tasks", "link-delete": "Remove issue link" };
 
 export class JiraWorkspace {
   constructor({ store = workspaceStore(), now = () => new Date().toISOString() } = {}) {
@@ -27,8 +29,10 @@ export class JiraWorkspace {
     this.loaded ||= (async () => {
       const saved = await this.store.readState();
       if (saved) {
-        if (saved.version !== 1 || saved.configId !== configurationId || !Array.isArray(saved.queue)) throw new Error("This offline workspace belongs to another configuration. Saved changes have not been changed.");
+        if (![1, 2, 3].includes(saved.version) || saved.configId !== configurationId || !Array.isArray(saved.queue)) throw new Error("This offline workspace belongs to another configuration. Saved changes have not been changed.");
         this.state = { ...freshState(), ...saved };
+        const modes = saved.version === 3 ? ["normal", "local", "held"] : saved.version === 2 ? ["local", "held"] : ["normal"];
+        if (!modes.includes(this.state.syncMode)) throw new Error("The saved Local Mode setting could not be read.");
         for (const op of this.state.queue) if (op.status === "sending") {
           op.status = ["create", "comment-add", "attachment-add"].includes(op.type) ? "uncertain" : "pending";
           op.error = "The app stopped before Jira confirmed this change. It will be checked before replaying.";
@@ -51,6 +55,15 @@ export class JiraWorkspace {
   itemId(id) { return this.state.itemAliases[id] || id; }
   get profile() { return this.state.profile; }
   get available() { return Boolean(this.profile && Object.keys(this.state.createContexts).length); }
+  async setSyncMode(mode, schedules) {
+    await this.transaction(() => {
+      if (mode === "local" && !this.profile) Object.assign(this.state, localDraftWorkspace());
+      if (mode === "normal" && schedules !== undefined) this.enqueueScheduleBackfill(schedules);
+      this.state.syncMode = mode;
+      // Older helpers must refuse active privacy holds and pending schedule writes.
+      if (this.state.version !== 3) this.state.version = mode === "normal" ? 1 : 2;
+    });
+  }
   pending(key) { const resolved = this.resolve(key); return this.state.queue.filter((op) => this.resolve(op.key) === resolved); }
   nextSyncAt() {
     let next = Infinity;
@@ -78,7 +91,7 @@ export class JiraWorkspace {
     const columns = this.profile?.metadata.columns || [];
     const boardStatuses = columns.flatMap((column) => column.statuses);
     const statuses = boardStatuses.length ? boardStatuses : this.profile?.metadata.statuses || [];
-    const status = payload.targetStatusId ? statuses.find((status) => status.id === payload.targetStatusId) : payload.targetColumnId ? columns.find((column) => column.id === payload.targetColumnId)?.statuses[0] : payload.action === "done" ? statuses.find((status) => status.category === "done") : payload.action === "restore" ? columns.find((column) => !column.done)?.statuses[0] : null;
+    const status = payload.targetStatusId ? statuses.find((status) => status.id === payload.targetStatusId) : payload.targetColumnId ? columns.find((column) => column.id === payload.targetColumnId)?.statuses[0] : payload.action === "done" ? statuses.find((status) => status.category === "done") : payload.action === "restore" ? columns.find((column) => !column.done)?.statuses[0] || statuses.find((status) => status.category !== "done") : null;
     if (payload.targetStatusId || payload.targetColumnId || payload.action) {
       if (!status) throw jiraError("This workflow status has not been cached. Connect Jira once to load your board's statuses.");
       return { id: status.id, name: status.name, statusCategory: { key: status.category || "indeterminate" } };
@@ -115,6 +128,7 @@ export class JiraWorkspace {
         if (issue.fields.priority?.id) issue.fields.priority = this.profile.metadata.priorities.find((priority) => priority.id === issue.fields.priority.id) || issue.fields.priority;
       }
       if (op.type === "labels") issue.fields.labels = applyLabelDelta(issue.fields.labels, op.payload);
+      if (op.type === "schedule") issue.schedule = copy(op.payload.schedule);
       if (op.type === "area") {
         const option = this.areaCatalogView().options.find((option) => option.id === op.payload.optionId);
         issue.fields[op.payload.fieldId] = op.payload.optionId ? { id: op.payload.optionId, value: option?.name || op.payload.optionName } : null;
@@ -124,6 +138,10 @@ export class JiraWorkspace {
       issue.syncError = op.error || issue.syncError || "";
     }
     if (!issue) return null;
+    if (issue.schedule === undefined && this.state.legacySchedules[key]) {
+      issue.schedule = copy(this.state.legacySchedules[key]);
+      issue.scheduleNeedsMigration = true;
+    }
     issue.key = key; issue.syncRevision = this.state.revision;
     issue.syncStatus ||= "synced";
     if (issue.fields.parent?.key) issue.fields.parent.key = this.resolve(issue.fields.parent.key);
@@ -287,15 +305,19 @@ export class JiraWorkspace {
 
   async prime(client) {
     const profile = { identity: copy(client.identity), baseUrl: client.baseUrl, cloudId: client.cloudId, metadata: copy(client.metadata) };
-    this.state.profile = profile;
-    this.state.tagCatalog = await client.readTagCatalog();
+    const tagCatalog = await client.readTagCatalog();
+    const createContexts = this.profile?.localDraft ? {} : { ...this.state.createContexts };
     for (const project of client.metadata.projects) {
       const context = await client.createContext(project.id);
-      this.state.createContexts[`${project.id}:${context.issueType.id}`] = context;
+      createContexts[`${project.id}:${context.issueType.id}`] = context;
       const child = context.issueTypes.find((type) => type.subtask);
-      if (child) this.state.createContexts[`${project.id}:${child.id}`] = await client.createContext(project.id, child.id);
+      if (child) createContexts[`${project.id}:${child.id}`] = await client.createContext(project.id, child.id);
     }
-    await this.save();
+    if (!client.active) throw jiraError("The Jira connection was cancelled.", 409);
+    await this.transaction(() => {
+      if (this.profile?.localDraft) this.state.queue = prepareLocalDraftsForJira(this.state.queue, profile, createContexts, this.makeOperation.bind(this));
+      Object.assign(this.state, { profile, tagCatalog, createContexts });
+    });
   }
   async createContext(payload = {}, client = null) {
     if (!this.profile) throw jiraError("Connect Jira once to cache your board before working offline.", 503);
@@ -338,7 +360,7 @@ export class JiraWorkspace {
               if (!client.active || !current || this.state.deletedKeys.includes(resolved)) return;
               this.state.editContexts[resolved] = { ...context, workflowSignature: signature };
               // A slow metadata response must not replace newer sync results or queued edits.
-              if (!this.pending(resolved).length && (!current.fields.updated || Date.parse(context.issue.fields.updated) >= Date.parse(current.fields.updated))) this.state.issues[resolved] = context.issue;
+              if (!this.pending(resolved).length && (!current.fields.updated || Date.parse(context.issue.fields.updated) >= Date.parse(current.fields.updated))) this.cacheIssue(context.issue);
               await this.save();
             });
           } catch (error) { if (!retryable(error)) throw error; }
@@ -393,7 +415,12 @@ export class JiraWorkspace {
     const defaultPriority = payload.useJiraDefaults === true ? context.fields.find((field) => field.fieldId === "priority" && field.hasDefaultValue)?.defaultValue : null;
     const priorityId = fields.priority?.id ?? defaultPriority?.id ?? defaultPriority;
     const draft = { id: key, key, fields: { ...fields, project: context.project, issuetype: context.issueType, assignee: this.profile.identity, reporter: this.profile.identity, priority: this.profile.metadata.priorities.find((priority) => String(priority.id) === String(priorityId)) || { name: "Medium" }, status: { id: status?.id, name: status?.name || "To Do", statusCategory: { key: status?.category || "new" } }, created: this.now(), updated: this.now(), subtasks: [], attachment: [], issuelinks: [] } };
-    return this.makeOperation("create", key, { requestId: payload.requestId, projectId: context.project.id, issueTypeId: context.issueType.id, fields: input, ...(payload.useJiraDefaults === true ? { useJiraDefaults: true } : {}) }, { id: payload.requestId, draft });
+    const schedule = payload.schedule === undefined ? undefined : personalSchedule(payload.schedule);
+    if (schedule) {
+      this.state.version = 3;
+      draft.schedule = schedule;
+    }
+    return this.makeOperation("create", key, { requestId: payload.requestId, projectId: context.project.id, issueTypeId: context.issueType.id, fields: input, ...(schedule ? { schedule } : {}), ...(payload.useJiraDefaults === true ? { useJiraDefaults: true } : {}) }, { id: payload.requestId, draft });
   }
   async create(payload, client) {
     const key = `local:${payload.requestId}`;
@@ -432,13 +459,50 @@ export class JiraWorkspace {
     const context = await this.editContext(key, null);
     const { input, fields } = personalFields(context.fields, payload.fields || {}, this.profile.identity.accountId);
     const status = this.statusFor(payload, current.fields.status);
-    const { undo: undoRequest, ...fieldsAndTransition } = payload;
+    const { undo: undoRequest, schedule, previousSchedule, ...fieldsAndTransition } = payload;
     const undo = status?.id !== current.fields.status?.id ? readBoardUndo(undoRequest, Date.parse(this.now())) : undefined;
     const next = { ...fieldsAndTransition, fields: input };
     const base = payload.baseFields && typeof payload.baseFields === "object" ? payload.baseFields : current.fields;
     const operation = this.makeOperation("update", key, next, { base: copy(base), prepared: fields, ...(undo ? { undo, keepEdits: Object.keys(payload.fields || {}).length > 0 } : {}) });
-    await this.transaction(() => this.state.queue.push(operation));
+    await this.transaction(() => {
+      this.state.queue.push(operation);
+      if (schedule !== undefined) this.queueSchedule(key, schedule, { previousSchedule });
+    });
     return { key: this.resolve(key), issue: this.viewIssue(key), pending: true, ...(undo ? { undo } : {}) };
+  }
+  queueSchedule(key, value, { previousSchedule, undo, seed = false } = {}) {
+    if (!validTaskKey(key)) throw jiraError("A valid task key is required.");
+    key = this.resolve(key);
+    const issue = this.viewIssue(key);
+    if (!issue || issue.syncDeleted) throw jiraError("Task not found.", 404);
+    const schedule = personalSchedule(value);
+    if (!seed && equal(issue.schedule, schedule) && !issue.scheduleNeedsMigration) return false;
+    if (issue.schedule === undefined && previousSchedule !== undefined) this.state.legacySchedules[key] = personalSchedule(previousSchedule);
+    // Preserve the cloud base for conflict handling. A legacy local fallback
+    // only restores what was shown on the board before this operation.
+    const base = issue.scheduleNeedsMigration ? undefined : issue.schedule;
+    this.state.queue.push(this.makeOperation("schedule", key, { schedule, seed }, { base: copy(base), ...(undo ? { undo } : {}) }));
+    this.state.version = 3;
+    return true;
+  }
+  enqueueScheduleBackfill(schedules) {
+    if (!Array.isArray(schedules)) throw jiraError("A list of saved task schedules is required.");
+    for (const entry of schedules) {
+      if (!validTaskKey(entry?.key)) throw jiraError("A valid task key is required.");
+      const issue = this.viewIssue(entry.key);
+      // Newer queued writes and any known authoritative cloud schedule win.
+      if (!issue || issue.syncDeleted || (issue.schedule !== undefined && !issue.scheduleNeedsMigration)) continue;
+      if (this.pending(entry.key).some((op) => op.type === "schedule")) continue;
+      this.queueSchedule(entry.key, entry.schedule, { seed: true });
+    }
+  }
+  async seedSchedules(schedules) {
+    await this.transaction(() => this.enqueueScheduleBackfill(schedules));
+  }
+  async schedule(key, { schedule, previousSchedule, undo: undoRequest }) {
+    const undo = readBoardUndo(undoRequest, Date.parse(this.now()));
+    const saved = await this.transaction(() => this.queueSchedule(key, schedule, { previousSchedule, undo }));
+    return { key: this.resolve(key), issue: this.viewIssue(key), pending: this.pending(key).length > 0, ...(saved && undo ? { undo } : {}) };
   }
   async remove(key) {
     const issue = this.viewIssue(key);
@@ -468,6 +532,10 @@ export class JiraWorkspace {
     }
     return { ...details, issue, subtasks: this.children(resolved), accountId: this.profile.identity.accountId, queue: this.queueSummary() };
   }
+  needsDetails(key) {
+    const resolved = this.resolve(key);
+    return Boolean(this.state.issues[resolved] && !validLocalKey(resolved) && !this.state.details[resolved]?.cached);
+  }
   async details(key, client) {
     const resolved = this.resolve(key);
     if (client && !validLocalKey(resolved)) {
@@ -476,13 +544,22 @@ export class JiraWorkspace {
     }
     return this.detailsView(resolved);
   }
+  cacheIssue(issue) {
+    const previous = this.state.issues[issue.key];
+    if (previous?.schedule && (issue.schedule === undefined || Date.parse(previous.scheduleUpdatedAt) > Date.parse(issue.scheduleUpdatedAt))) {
+      // Jira searches can still serve an earlier property immediately after a write.
+      issue = { ...issue, schedule: previous.schedule, scheduleUpdatedAt: previous.scheduleUpdatedAt };
+    }
+    if (issue.schedule !== undefined) delete this.state.legacySchedules[issue.key];
+    this.state.issues[issue.key] = issue;
+  }
   cacheDetails(key, latest) {
     const cached = this.state.details[key];
     for (const file of latest.attachments) {
       const previous = cached?.attachments.find((attachment) => String(attachment.id) === String(file.id));
       if (previous?.cachedBlob) { file.cachedBlob = previous.cachedBlob; file.availableOffline = true; }
     }
-    this.state.issues[key] = latest.issue; this.state.details[key] = { ...latest, cached: true };
+    this.cacheIssue(latest.issue); this.state.details[key] = { ...latest, cached: true };
   }
   async refreshDetails(key, client) {
     const details = await client.details(key);
@@ -563,7 +640,7 @@ export class JiraWorkspace {
       if (op.status !== "pending" || op.undo.expiresAt !== undo.expiresAt) throw boardUndoExpired();
       const newerMove = queue.slice(queue.indexOf(op) + 1).some((entry) =>
         entry.undo?.id !== undo.id && this.resolve(entry.key) === this.resolve(op.key)
-        && (entry.type === "delete" || (op.type === "area" ? entry.type === "area" : entry.type === "update" && changesWorkflow(entry.payload))));
+        && (entry.type === "delete" || (["area", "schedule"].includes(op.type) ? entry.type === op.type : entry.type === "update" && changesWorkflow(entry.payload))));
       if (newerMove) throw jiraError("This task changed again. Its newer move was kept.", 409);
     }
     await this.transaction(() => {
@@ -627,20 +704,31 @@ export class JiraWorkspace {
     if (op.type === "create") {
       if (payload.fields.parent) payload.fields.parent = this.resolve(payload.fields.parent);
       if (validLocalKey(payload.fields.parent)) throw jiraError("Waiting for the parent task to sync.", 425, { dependency: true });
-      const result = await client.create({ ...payload, recoverOnly: op.wasUncertain });
+      const result = await client.create({ ...payload, ...(payload.schedule ? { scheduleUpdatedAt: op.createdAt } : {}), recoverOnly: op.wasUncertain });
       return { createdKey: result.key, issue: result.issue };
     }
     if (validLocalKey(key)) throw jiraError("Waiting for the task to sync.", 425, { dependency: true });
     if (op.type === "labels") return client.changeLabels(key, payload);
+    if (op.type === "schedule") {
+      // A just-created issue can take time to appear in Jira Software search.
+      // We already verified that creation against this board's project.
+      const recent = this.state.recentCreates[key] && Date.parse(this.now()) - Date.parse(this.state.recentCreates[key]) < 120000;
+      const current = recent ? await client.issue(key) : await client.scopedIssue(key);
+      if (payload.seed && current.schedule !== undefined) return { issue: current };
+      if (current.schedule !== undefined && !equal(current.schedule, op.base) && !equal(current.schedule, payload.schedule)) {
+        const display = (schedule) => [schedule.scheduledFor || "Unscheduled", schedule.scheduledTime, schedule.durationMinutes ? `${schedule.durationMinutes} min` : null].filter(Boolean).join(" · ");
+        throw jiraError("This task's schedule changed in Jira. Review it before keeping your local change.", 409,
+          { conflicts: [{ field: "Schedule", remote: display(current.schedule), local: display(payload.schedule) }], remoteBase: current.schedule });
+      }
+      return client.setSchedule(key, payload, current);
+    }
     if (op.type === "area") {
       if (payload.parentOperationId && this.state.queue.some((entry) => entry.id === payload.parentOperationId)) throw jiraError("Waiting for the parent task's Area to sync.", 425, { dependency: true });
       return client.setArea(key, { ...payload, expectedOptionId: areaOptionId(op.base?.[payload.fieldId]) });
     }
     if (op.type === "update") {
-      const current = await client.scopedIssue(key);
-      this.updateConflicts(op, current);
       if (payload.fields.parent) payload.fields.parent = this.resolve(payload.fields.parent);
-      const result = await client.update(key, { ...payload, expectedUpdatedAt: current.fields.updated });
+      const result = await client.update(key, payload, (current) => this.updateConflicts(op, current));
       if (result.warning) throw jiraError(result.warning, 409, { remoteBase: result.issue.fields, partialIssue: result.issue });
       return { issue: result.issue };
     } else if (op.type === "delete") {
@@ -698,7 +786,11 @@ export class JiraWorkspace {
     }
   }
   async synchronize(client, { refresh = true } = {}) {
-    await this.load(); await client.verify();
+    await this.load();
+    if (this.state.syncMode !== "normal") throw jiraError("Jira sync needs your approval.", 409);
+    return client.withVerifiedIdentity(() => this.#synchronizeVerified(client, refresh));
+  }
+  async #synchronizeVerified(client, refresh) {
     if (refresh) {
       if (client.areaFieldId && Date.now() - (client.areaCatalogFetchedAt || 0) > 30000) await client.refreshAreaCatalog();
       const catalog = await client.readTagCatalog();
@@ -725,8 +817,12 @@ export class JiraWorkspace {
           if (result.tagCatalog) this.state.tagCatalog = result.tagCatalog;
           if (result.createdKey) { this.state.aliases[op.key] = result.createdKey; this.state.recentCreates[result.createdKey] = this.now(); }
           if (result.createdKey && this.state.details[op.key]) { this.state.details[result.createdKey] = this.state.details[op.key]; delete this.state.details[op.key]; }
+          if (result.createdKey && this.state.legacySchedules[op.key]) {
+            this.state.legacySchedules[result.createdKey] = this.state.legacySchedules[op.key];
+            delete this.state.legacySchedules[op.key];
+          }
           const key = this.resolve(op.key);
-          if (result.issue) this.state.issues[result.issue.key] = result.issue;
+          if (result.issue) this.cacheIssue(result.issue);
           if (result.itemAlias) this.state.itemAliases[`local:${op.id}`] = result.itemAlias;
           const activity = this.state.details[key] || { comments: [], attachments: [], links: [], linkTypes: this.profile.metadata.linkTypes || [], attachmentSettings: this.profile.metadata.attachmentSettings || {}, cached: false };
           if (result.comment) activity.comments = [...activity.comments.filter((comment) => String(comment.id) !== String(result.comment.id)), result.comment];
@@ -743,9 +839,11 @@ export class JiraWorkspace {
         await this.run(async () => {
           const current = this.state.queue.find((entry) => entry.id === op.id);
           if (!current) return;
-          current.status = error.uncertain ? "uncertain" : error.conflicts || error.status === 409 ? "conflict" : retryable(error) || error.dependency ? "pending" : "failed";
+          // A schedule is an idempotent replacement. Replay verifies the property
+          // first and does not require an uncertain-creation confirmation.
+          current.status = error.uncertain && op.type !== "schedule" ? "uncertain" : error.conflicts || error.status === 409 ? "conflict" : retryable(error) || error.dependency ? "pending" : "failed";
           current.error = error.message; current.conflicts = error.conflicts || []; current.remoteBase = error.remoteBase;
-          if (error.partialIssue) this.state.issues[error.partialIssue.key] = error.partialIssue;
+          if (error.partialIssue) this.cacheIssue(error.partialIssue);
           await this.save(); blocked.add(this.resolve(op.key));
         });
         if (retryable(error)) throw error;
@@ -758,7 +856,7 @@ export class JiraWorkspace {
     const snapshot = await client.snapshot();
     await this.run(async () => {
       const found = new Set(snapshot.issues.map((issue) => issue.key));
-      for (const issue of snapshot.issues) if (!this.state.deletedKeys.includes(issue.key)) this.state.issues[issue.key] = issue;
+      for (const issue of snapshot.issues) if (!this.state.deletedKeys.includes(issue.key)) this.cacheIssue(issue);
       for (const key of Object.keys(this.state.issues)) if (!found.has(key) && !this.pending(key).length && (!this.state.recentCreates[key] || Date.parse(this.now()) - Date.parse(this.state.recentCreates[key]) > 120000)) delete this.state.issues[key];
       this.state.profile.metadata = copy(client.metadata);
       for (const context of client.areaContexts || []) this.state.createContexts[`${context.project.id}:${context.issueType.id}`] = copy(context);

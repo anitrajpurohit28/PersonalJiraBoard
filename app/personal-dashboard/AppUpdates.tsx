@@ -37,17 +37,30 @@ export function AppUpdates() {
     const macBridge = host.webkit?.messageHandlers?.taskUpdates;
     const windowsBridge = host.chrome?.webview;
     if (!macBridge && !windowsBridge) return;
-    let cancelled = false, polling = false;
-    async function poll() {
-      if (polling || nativeJob.current) return;
-      polling = true;
+    const lifecycle = new AbortController();
+    let timer: number | undefined;
+
+    function schedule(request?: InstallRequest, delay = 0) {
+      window.clearTimeout(timer);
+      if (!lifecycle.signal.aborted) timer = window.setTimeout(() => void listen(request), delay);
+    }
+
+    async function listen(remembered?: InstallRequest) {
+      if (lifecycle.signal.aborted || nativeJob.current) return;
       try {
-        const { installRequest } = await requestJson("/api/app-updates", { signal: AbortSignal.timeout(4000) }) as UpdateStatus;
-        if (cancelled || installRequest?.phase !== "waiting" || installRequest.expiresAt <= Date.now()) return;
+        const installRequest = remembered ?? (await requestJson("/api/app-updates?wait=install", { signal: lifecycle.signal }) as UpdateStatus).installRequest;
+        if (lifecycle.signal.aborted) return;
+        if (installRequest?.phase !== "waiting" || installRequest.expiresAt <= Date.now()) {
+          schedule();
+          return;
+        }
         const editing = [...document.querySelectorAll("dialog[open]")].some((item) => item.getAttribute("aria-label") !== "Application updates");
-        if (editing || document.querySelector(".bulk-bar[aria-busy=true]")) return;
+        if (editing || document.querySelector(".bulk-bar[aria-busy=true]")) {
+          schedule(installRequest, 1500);
+          return;
+        }
         const { jobId } = installRequest;
-        if (!(await updateCommand("claim", { jobId })).claimed) return;
+        if (!(await updateCommand("claim", { jobId })).claimed) { schedule(undefined, 1000); return; }
         nativeJob.current = jobId;
         try {
           if (macBridge) macBridge.postMessage(jobId);
@@ -55,11 +68,17 @@ export function AppUpdates() {
         } catch (error) {
           window.dispatchEvent(new CustomEvent("personal-jira-update-error", { detail: (error as Error).message }));
         }
-      } catch { /* The local server may be restarting. */ }
-      finally { polling = false; }
+      } catch { schedule(undefined, 3000); }
     }
-    const timer = window.setInterval(() => void poll(), 1500);
-    return () => { cancelled = true; window.clearInterval(timer); };
+
+    const resume = () => schedule(undefined, 1000);
+    window.addEventListener("personal-jira-update-error", resume);
+    void listen();
+    return () => {
+      lifecycle.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener("personal-jira-update-error", resume);
+    };
   }, []);
 
   useEffect(() => {

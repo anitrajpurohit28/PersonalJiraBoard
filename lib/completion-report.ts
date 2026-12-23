@@ -59,6 +59,17 @@ export function datedCompletions(tasks: readonly Task[], areaId: string) {
   return { dated, undated };
 }
 
+export function completionGoals(completions: readonly { day: string }[], today: string) {
+  const monday = new Date(today + "T00:00:00Z");
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+  const weekStart = monday.toISOString().slice(0, 10);
+  return completions.reduce((counts, { day }) => {
+    if (day === today) counts.daily++;
+    if (day >= weekStart && day <= today) counts.weekly++;
+    return counts;
+  }, { daily: 0, weekly: 0 });
+}
+
 function financialYear(day: string) {
   const year = Number(day.slice(0, 4));
   return day.slice(5, 7) < "04" ? year - 1 : year;

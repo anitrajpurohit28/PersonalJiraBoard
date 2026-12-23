@@ -100,6 +100,32 @@ test('private release access is optional, works across restarts when remembered,
   assert.equal(await exists(accessFile), false);
   assert.equal((await restarted.check()).accessRequired, true);
 }));
+test('an idle install listener wakes on request without checking GitHub', async (t) => {
+  const requests = [];
+  const updater = new AppUpdater({ fetcher: async (url) => {
+    requests.push(new URL(url).hostname);
+    return new Response(null, { status: 404 });
+  } });
+  t.mock.method(updater, 'status', () => ({ canInstall: true, installRequest: updater.installRequest }));
+  const abandoned = new AbortController();
+  const abortedWait = updater.waitForInstall(abandoned.signal);
+  const waiting = updater.waitForInstall();
+  assert.equal(updater.installEvents.listenerCount('waiting'), 2);
+  abandoned.abort();
+  assert.equal(await abortedWait, null);
+  assert.equal(updater.installEvents.listenerCount('waiting'), 1);
+  assert.deepEqual(requests, []);
+  updater.ready = { jobId: 'verified-job', readyVersion: '1.0.29' };
+  await updater.requestInstall('verified-job');
+  const request = await waiting;
+  assert.equal(request.jobId, 'verified-job');
+  assert.equal(request.phase, 'waiting');
+  assert.equal(await updater.waitForInstall(), request);
+  assert.deepEqual(updater.claimInstall(request.jobId), { claimed: true });
+  assert.equal(updater.installEvents.listenerCount('waiting'), 0);
+  assert.deepEqual(requests, ['localhost']);
+});
+
 test('a browser installer request requires a verified job and is claimed only once', async (t) => {
   const updater = new AppUpdater({ fetcher: async () => new Response(null, { status: 404 }) });
   t.mock.method(updater, 'status', () => ({ canInstall: true, installRequest: updater.installRequest }));

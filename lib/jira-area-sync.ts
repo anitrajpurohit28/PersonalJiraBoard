@@ -9,8 +9,12 @@ export async function initializeJiraAreas() {
   const d1 = await ensureTaskSchema();
   const result = await requestJiraHelper("areas-init", "POST", await areaSeed(d1));
   await cacheJiraResult(result);
+  return { d1, result, sync: areaSyncInfo(result) };
+}
+
+export function areaSyncInfo(result: Record<string, unknown>): AreaSyncInfo {
   const catalog = readAreaCatalog(result.areaCatalog);
-  return { d1, result, sync: { managed: Boolean(catalog.fieldId), ready: catalog.ready && result.areasMigrated === true, message: catalog.message } as AreaSyncInfo };
+  return { managed: Boolean(catalog.fieldId), ready: catalog.ready && result.areasMigrated === true, message: catalog.message };
 }
 export async function cachedAreaSync(): Promise<AreaSyncInfo> {
   const d1 = await ensureTaskSchema();

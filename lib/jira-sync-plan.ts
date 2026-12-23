@@ -1,9 +1,12 @@
 import { initialTaskStatus, issuePriority } from "./jira-personal.mjs";
 import { descriptionText, normalizedDate, validLocalKey, validTaskKey } from "./jira-fields.mjs";
+import type { TaskSchedule } from "./task-schedule.mjs";
 
 export type JiraIssue = {
   id: string; key: string;
   syncStatus?: string; syncError?: string; syncRevision?: number; syncDeleted?: boolean;
+  schedule?: TaskSchedule;
+  scheduleNeedsMigration?: boolean;
   cachedComments?: Array<{ id: string; body: string; author: string; createdAt: string; updatedAt: string; pending: boolean }>;
   fields: {
     summary?: string; description?: unknown;
@@ -47,6 +50,9 @@ export function planPersonalJiraSync(issues: JiraIssue[], existingRows: Existing
       jira_is_subtask: fields.issuetype?.subtask ? 1 : 0,
       jira_comments: JSON.stringify(issue.cachedComments || []),
       jira_due_date: fields.duedate || null, jira_labels: JSON.stringify(fields.labels || []),
+      // An absent projection may come from an older cache. Only a known schedule can clear timing.
+      ...(issue.schedule ? { scheduled_for: issue.schedule.scheduledFor, scheduled_time: issue.schedule.scheduledTime,
+        duration_minutes: issue.schedule.durationMinutes, jira_schedule_known: issue.scheduleNeedsMigration ? null : 1 } : {}),
       archived: done ? 1 : 0, jira_query_active: issue.syncDeleted ? 0 : 1,
       jira_sync_status: issue.syncStatus || "synced", jira_sync_error: issue.syncError || "", jira_sync_revision: issue.syncRevision || 0,
     };

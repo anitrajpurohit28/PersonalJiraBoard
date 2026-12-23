@@ -1,58 +1,116 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { adfText } from "../../lib/jira-fields.mjs";
-import type { Task } from "../../lib/task-types";
+import type { JiraSession, SyncQueue, Task } from "../../lib/task-types";
 import { LinkedText, DraftLinks } from "./LinkedText";
 import { requestJson } from "./api";
 import { JiraTaskLink, WebJiraLink } from "./JiraTaskLink";
+import type { JiraUploadedFile } from "./JiraUploadedFiles";
 
 type Comment = { id: string; body: unknown; author?: { accountId?: string; displayName?: string }; created?: string; pending?: boolean };
 type Link = { id: string; type?: { id: string; inward: string; outward: string }; inwardIssue?: { key: string; fields?: { summary?: string } }; outwardIssue?: { key: string; fields?: { summary?: string } }; pending?: boolean };
-type Activity = { comments: Comment[]; links: Link[]; linkTypes: Array<{ id: string; inward: string; outward: string }>; accountId: string; cached?: boolean; attachmentSettings?: { enabled?: boolean } };
+type Activity = {
+  comments: Comment[];
+  links: Link[];
+  linkTypes: Array<{ id: string; inward: string; outward: string }>;
+  attachments: JiraUploadedFile[];
+  accountId: string;
+  cached?: boolean;
+  issue: { key: string; fields: { updated?: string }; cachedComments?: Task["comments"] };
+  queue: SyncQueue;
+};
+type MutateActivity = (action: string, payload: Record<string, unknown>) => Promise<boolean>;
 
-export function JiraActivity({ task, tasks, revision, onChanged, onOpenTask, afterComments, footer }: { task: Task; tasks: Task[]; revision?: number; onChanged: () => Promise<void>; onOpenTask: (id: number) => void; afterComments: ReactNode; footer: ReactNode }) {
+function pendingActivity(queue: SyncQueue | undefined, key: string | undefined) {
+  return JSON.stringify(queue?.entries.filter((entry) => entry.key === key && /^(comment|link|attachment)-/.test(entry.type)).map((entry) => entry.id) ?? []);
+}
+
+export function useJiraTaskActivity(task: Task | undefined, session: JiraSession | null | undefined, onChanged: () => Promise<void>) {
   const [data, setData] = useState<Activity | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState({ message: "", forFiles: false });
   const [busy, setBusy] = useState(false);
+  const current = useRef<Activity | null>(null);
+  const saving = useRef(false);
+  const refreshAttempted = useRef<string>(undefined);
+  const id = task?.id;
+  const key = task?.jiraKey;
+  const updated = task?.jiraUpdatedAt;
+  const comments = JSON.stringify(task?.comments ?? []);
+  const pending = pendingActivity(session?.queue, key);
+  const refreshMissing = !session?.paused && session?.syncMode !== "local" && session?.syncMode !== "held"
+    && Boolean(session?.connected || session?.phase === "cached");
+
+  function publish(next: Activity) {
+    // An older response must never replace a saved change or a newer sync result.
+    if (current.current && current.current.queue.revision > next.queue.revision) return;
+    current.current = next;
+    setData(next);
+  }
+
+  const load = useEffectEvent((signal: AbortSignal) => {
+    if (!id || !key) return;
+    const known = current.current;
+    const canWarm = refreshMissing && refreshAttempted.current !== key;
+    if (known?.issue.key === key && (known.cached || !canWarm)
+      && (Date.parse(known.issue.fields.updated || "") || 0) === (Date.parse(updated || "") || 0)
+      && JSON.stringify(known.issue.cachedComments ?? []) === comments
+      && (!session?.queue || session.queue.revision < known.queue.revision || pendingActivity(known.queue, key) === pending)) return;
+    const url = `/api/tasks/${id}/details`;
+    void requestJson(url, { signal }).then(async (next: Activity) => {
+      if (signal.aborted) return;
+      publish(next);
+      setError((previous) => previous.forFiles ? previous : { message: "", forFiles: false });
+      if (!next.cached && canWarm) {
+        refreshAttempted.current = key;
+        const fresh: Activity = await requestJson(`${url}?refresh=missing`, { signal });
+        if (!signal.aborted) publish(fresh);
+      }
+    }).catch((failure) => {
+      if (!signal.aborted) setError({ message: failure instanceof Error ? failure.message : "Unable to load task activity.", forFiles: false });
+    });
+  });
+  useEffect(() => {
+    if (!id) return;
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [id, key, updated, comments, pending, refreshMissing]);
+
+  const mutate: MutateActivity = async (action, payload) => {
+    if (!id || saving.current) return false;
+    const forFiles = action === "attachment-delete";
+    saving.current = true;
+    setBusy(true);
+    setError({ message: "", forFiles });
+    try {
+      const { details }: { details: Activity } = await requestJson(`/api/tasks/${id}/activity`, { method: "POST", body: JSON.stringify({ action, ...payload }) });
+      publish(details);
+      await onChanged();
+      return true;
+    } catch (failure) {
+      setError({ message: failure instanceof Error ? failure.message : "Unable to save this change.", forFiles });
+      return false;
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  };
+  return { data, busy, error: error.forFiles ? "" : error.message, fileError: error.forFiles ? error.message : "", mutate };
+}
+
+export function JiraActivity({ task, tasks, data, busy, error, mutate, onOpenTask, afterComments, footer }: { task: Task; tasks: Task[]; data: Activity | null; busy: boolean; error: string; mutate: MutateActivity; onOpenTask: (id: number) => void; afterComments: ReactNode; footer: ReactNode }) {
   const [comment, setComment] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [target, setTarget] = useState("");
   const [relationship, setRelationship] = useState("");
   const [cachedTarget, setCachedTarget] = useState("");
   const operationId = useRef(crypto.randomUUID());
-  const saving = useRef(false);
   const commentHelpId = useId();
-  const fetchedUncached = useRef(false);
-  const load = useCallback((refresh = false): Promise<Activity> =>
-    requestJson(`/api/tasks/${task.id}/details${refresh ? "?refresh=1" : ""}`), [task.id]);
-  useEffect(() => {
-    let cancelled = false;
-    void load().then(async (next) => {
-      if (cancelled) return;
-      setData(next);
-      if (!next.cached && !fetchedUncached.current) {
-        fetchedUncached.current = true;
-        const fresh = await load(true);
-        if (!cancelled) setData(fresh);
-      }
-    }).catch((error) => { if (!cancelled) setError(error.message); });
-    return () => { cancelled = true; };
-  }, [load, revision]);
 
-  async function mutate(action: string, payload: Record<string, unknown>) {
-    if (saving.current) return false;
-    saving.current = true;
-    setBusy(true); setError("");
-    try {
-      await requestJson(`/api/tasks/${task.id}/activity`, { method: "POST", body: JSON.stringify({ action, ...payload }) });
-      setData(await load()); await onChanged(); return true;
-    } catch (error) { setError(error instanceof Error ? error.message : "Unable to save this change."); return false; }
-    finally { saving.current = false; setBusy(false); }
-  }
   async function submitComment(event: FormEvent) {
     event.preventDefault();
-    if (!comment.trim() || saving.current) return;
+    if (!comment.trim() || busy) return;
     if (await mutate(editing ? "comment-edit" : "comment-add", { body: comment, commentId: editing, operationId: operationId.current })) {
       setComment(""); setEditing(null); operationId.current = crypto.randomUUID();
     }
@@ -71,7 +129,7 @@ export function JiraActivity({ task, tasks, revision, onChanged, onOpenTask, aft
     <form onSubmit={(event) => void submitComment(event)}><label>{editing ? "Edit Jira comment" : "Add Jira comment"}<textarea rows={3} maxLength={32000} value={comment} disabled={busy} aria-describedby={commentHelpId} onChange={(event) => setComment(event.target.value)} onKeyDown={(event) => {
       if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       event.preventDefault();
-      if (comment.trim() && !saving.current) event.currentTarget.form?.requestSubmit();
+      if (comment.trim() && !busy) event.currentTarget.form?.requestSubmit();
     }} /></label><DraftLinks text={comment} /><small id={commentHelpId}>Enter to save · Shift+Enter for a new line</small><div className="item-actions">{editing ? <button type="button" disabled={busy} onClick={() => { setEditing(null); setComment(""); }}>Cancel edit</button> : null}<button disabled={busy || !comment.trim()}>{editing ? "Save comment" : "Add comment"}</button></div></form>
   </section>
   {afterComments}

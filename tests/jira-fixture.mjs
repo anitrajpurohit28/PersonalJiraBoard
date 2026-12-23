@@ -32,7 +32,7 @@ export function jiraFixture() {
   const properties = new Map();
   const comments = new Map(), files = new Map(), blobs = new Map();
   let ticks = 0, nextKey = 10, nextItem = 100, savedState = null;
-  const state = { identity: { ...identity }, extraFields: [], transitionFields: {}, gatewayOnly: false, offline: false, pause: null, areaField: false, areaOnTask: true, areaOnSubtask: true, areaOptions: [{ id: "201", value: "Work" }, { id: "202", value: "Personal" }, { id: "203", value: "Learn" }] };
+  const state = { identity: { ...identity }, extraFields: [], transitionFields: {}, gatewayOnly: false, offline: false, pause: null, areaField: false, areaOnTask: true, areaOnSubtask: true, scheduleField: false, areaOptions: [{ id: "201", value: "Work" }, { id: "202", value: "Personal" }, { id: "203", value: "Learn" }] };
   const store = {
     readState: async () => structuredClone(savedState),
     writeState: async (value) => { savedState = structuredClone(value); },
@@ -43,6 +43,16 @@ export function jiraFixture() {
   const reply = (value, status = 200) => status === 204 ? new Response(null, { status }) : Response.json(structuredClone(value), { status });
   const updated = () => new Date(Date.parse("2026-10-15T11:00:00Z") + (++ticks) * 1000).toISOString();
   const areaFieldId = "customfield_123";
+  const scheduleField = field("customfield_124", "datetime", {
+    name: "Scheduled start", schema: { type: "datetime", custom: "com.atlassian.jira.plugin.system.customfieldtypes:datetime" },
+  });
+  const scheduledFields = () => state.scheduleField ? [scheduleField] : [];
+  const issueRepresentation = (issue, url) => {
+    const { properties, ...result } = issue;
+    const requested = url.searchParams.get("properties")?.split(",") || [];
+    if (requested.length) result.properties = Object.fromEntries(Object.entries(properties || {}).filter(([key]) => requested.includes(key)));
+    return result;
+  };
   const areaFields = (subtask) => state.areaField && (subtask ? state.areaOnSubtask : state.areaOnTask) ? [field(areaFieldId, "option", { name: "Area", schema: { type: "option", custom: "com.atlassian.jira.plugin.system.customfieldtypes:select" }, allowedValues: state.areaOptions })] : [];
   const fillArea = (fields) => {
     if (!state.areaField) return;
@@ -68,7 +78,10 @@ export function jiraFixture() {
     }
     if (path === "/rest/api/3/myself") return reply(state.identity);
     if (path === "/rest/api/3/serverInfo") return reply({ baseUrl: configuredSite });
-    if (path === "/rest/api/3/field") return reply(state.areaField ? [{ id: areaFieldId, name: "Area", custom: true, scope: { type: "PROJECT", project: { id: "10001" } }, schema: { type: "option", custom: "com.atlassian.jira.plugin.system.customfieldtypes:select" } }] : []);
+    if (path === "/rest/api/3/field") return reply([
+      ...(state.areaField ? [{ id: areaFieldId, name: "Area", custom: true, scope: { type: "PROJECT", project: { id: "10001" } }, schema: { type: "option", custom: "com.atlassian.jira.plugin.system.customfieldtypes:select" } }] : []),
+      ...scheduledFields().map((field) => ({ id: field.fieldId, name: field.name, schema: field.schema })),
+    ]);
     if (path === "/rest/api/3/status") return reply(statuses);
     if (path === "/rest/api/3/priority") return reply(priorities);
     if (path === "/rest/api/3/issueLinkType") return reply({ issueLinkTypes: linkTypes });
@@ -77,11 +90,11 @@ export function jiraFixture() {
     if (path === "/rest/agile/1.0/board/2/configuration") return reply({ columnConfig: { columns: statuses.map((status) => ({ name: status.name, statuses: [{ id: status.id }] })) } });
     if (path === "/rest/agile/1.0/board/2/project") return reply({ values: [{ id: "10001", key: "KAN", name: "Personal" }], isLast: true });
     if (/\/issue\/createmeta\/10001\/issuetypes$/.test(path)) return reply({ issueTypes: [{ id: "epic", name: "Epic", subtask: false }, { id: "task", name: "Task", subtask: false }, { id: "subtask", name: "Subtask", subtask: true }], isLast: true });
-    if (/\/issue\/createmeta\/10001\/issuetypes\//.test(path)) return reply({ fields: [...baseFields, ...state.extraFields, ...areaFields(path.endsWith("/subtask")), ...(path.endsWith("/subtask") ? [field("parent", "issuelink", { required: true })] : [])].filter((entry) => !state.omitCreateLabels || entry.fieldId !== "labels"), isLast: true });
+    if (/\/issue\/createmeta\/10001\/issuetypes\//.test(path)) return reply({ fields: [...baseFields, ...state.extraFields, ...scheduledFields(), ...areaFields(path.endsWith("/subtask")), ...(path.endsWith("/subtask") ? [field("parent", "issuelink", { required: true })] : [])].filter((entry) => !state.omitCreateLabels || entry.fieldId !== "labels"), isLast: true });
     if (/^\/rest\/(software|agile)\/1\.0\/board\/2\/issue$/.test(path) || path === "/rest/api/3/search/jql") {
       const keys = [...(url.searchParams.get("jql") || "").matchAll(/"([A-Z][A-Z0-9_]*-\d+)"/g)].map((match) => match[1]);
       if (state.areaField) for (const item of issues.values()) fillArea(item.fields);
-      return reply({ issues: [...issues.values()].filter((issue) => !excluded.has(issue.key) && (!keys.length || keys.includes(issue.key))), isLast: true });
+      return reply({ issues: [...issues.values()].filter((issue) => !excluded.has(issue.key) && (!keys.length || keys.includes(issue.key))).map((issue) => issueRepresentation(issue, url)), isLast: true });
     }
     if (path === "/rest/api/3/issue" && method === "POST") {
       const key = `KAN-${++nextKey}`, created = issue(key, "new");
@@ -138,20 +151,20 @@ export function jiraFixture() {
     if (match) {
       const current = issues.get(match[1]);
       if (!current) return reply({ errorMessages: ["Issue missing"] }, 404);
-      if (match[2] === "editmeta") return reply({ fields: Object.fromEntries([...baseFields, ...state.extraFields, ...areaFields(current.fields.issuetype.subtask)].map((field) => [field.fieldId, field])) });
+      if (match[2] === "editmeta") return reply({ fields: Object.fromEntries([...baseFields, ...state.extraFields, ...scheduledFields(), ...areaFields(current.fields.issuetype.subtask)].map((field) => [field.fieldId, field])) });
       if (match[2] === "assignee") { current.fields.assignee = body; return finish(null, 204); }
       if (match[2] === "transitions") {
         if (method === "GET") return reply({ transitions: statuses.map((status) => ({ id: `to-${status.id}`, name: status.name, to: status, fields: state.transitionFields })) });
         current.fields.status = structuredClone(statuses.find((status) => `to-${status.id}` === body.transition.id));
         current.fields.updated = updated(); return finish(null, 204);
       }
-      if (method === "PUT") { for (const change of body.update?.labels || []) { if (change.add && !current.fields.labels.includes(change.add)) current.fields.labels.push(change.add); if (change.remove) current.fields.labels = current.fields.labels.filter((label) => label !== change.remove); } Object.assign(current.fields, body.fields); fillArea(current.fields); if (body.fields?.priority) current.fields.priority = priorities.find((p) => p.id === body.fields.priority.id); current.fields.updated = updated(); return finish(null, 204); }
+      if (method === "PUT") { for (const change of body.update?.labels || []) { if (change.add && !current.fields.labels.includes(change.add)) current.fields.labels.push(change.add); if (change.remove) current.fields.labels = current.fields.labels.filter((label) => label !== change.remove); } Object.assign(current.fields, body.fields); if (body.properties?.length) current.properties = { ...current.properties, ...Object.fromEntries(body.properties.map(({ key, value }) => [key, value])) }; fillArea(current.fields); if (body.fields?.priority) current.fields.priority = priorities.find((p) => p.id === body.fields.priority.id); current.fields.updated = updated(); return finish(null, 204); }
       if (method === "DELETE") {
         if ((current.fields.subtasks || []).some((child) => issues.has(child.key))) return reply({ errorMessages: ["Delete subtasks first"] }, 400);
         issues.delete(current.key); return finish(null, 204);
       }
       fillArea(current.fields);
-      return reply(current);
+      return reply(issueRepresentation(current, url));
     }
     throw new Error(`Unexpected Jira request: ${method} ${path}`);
   };

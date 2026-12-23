@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { localFileUrl, fileReferenceName, descriptionParts, descriptionWithFiles, addDescriptionFiles, localFileTextParts } from '../lib/local-file-references.mjs';
+import { localFileUrl, fileReferenceName, localFileTextParts } from '../lib/local-file-references.mjs';
+import { parseDescriptionDocument, removeDescriptionFiles, writeDescriptionDocument } from '../lib/description-document.mjs';
 import { adfText, toAdf, descriptionText, comparableField } from '../lib/jira-fields.mjs';
 import { jiraFixture } from './jira-fixture.mjs';
 test('file paths normalize across macOS and Windows without losing spaces, unicode or punctuation',()=>{
@@ -10,17 +11,22 @@ test('file paths normalize across macOS and Windows without losing spaces, unico
 test('file references reject remote hosts, other protocols, relative paths and NTFS alternate streams',()=>{
  for(const input of ['https://example.org/file','javascript:alert(1)','../file.pdf','file://server/share/secret','file:///C:/file.txt:execute','file:///tmp/file%00.txt','file:///tmp/a%2fb.txt','file:///tmp/a%5cb.txt','file:///tmp/file?x=1','file:///tmp/file#part'])assert.throws(()=>localFileUrl(input),input);
 });
-test('references remain separate from checklist rows, deduplicate, and remove without changing the description body',()=>{
- const body='- [ ] Draft\n- [x] Research',one='file:///Users/me/report.pdf',two='file:///C:/Users/me/report.pdf';
- const saved=addDescriptionFiles(body,[one,one,two]);assert.deepEqual(descriptionParts(saved),{body,files:[one,two]});
- assert.equal(descriptionWithFiles(descriptionParts(saved).body,[]),body);
- assert.equal(adfText(toAdf(saved,{checklist:true})).trimEnd(),saved);
- assert.ok(toAdf(saved,{checklist:true}).content[1].content.every(node=>node.marks.some(mark=>mark.type==='strike')));
- assert.deepEqual(localFileTextParts('Review '+one+' then https://example.org').filter(part=>part.fileUrl).map(part=>part.fileUrl),[one]);
+test('duplicate file references stay separate from the checklist and can be removed individually', () => {
+  const body = '- [ ] Draft\n- [x] Research';
+  const one = 'file:///Users/me/report.pdf', two = 'file:///C:/Users/me/report.pdf';
+  const blocks = parseDescriptionDocument([one, one, two, body].join('\n'));
+  const files = blocks.filter(block => block.type === 'file');
+  assert.deepEqual(files.map(block => block.url), [one, one, two]);
+  const remaining = [one, two, body].join('\n');
+  assert.equal(writeDescriptionDocument(removeDescriptionFiles(blocks, [files[0].id])), remaining);
+  assert.equal(writeDescriptionDocument(removeDescriptionFiles(blocks, files.map(block => block.id))), body);
+  assert.equal(adfText(toAdf(remaining, { checklist: true })).trimEnd(), remaining);
+  assert.ok(toAdf(body, { checklist: true }).content[1].content.every(node => node.marks.some(mark => mark.type === 'strike')));
+  assert.deepEqual(localFileTextParts('Review ' + one + ' then https://example.org').filter(part => part.fileUrl).map(part => part.fileUrl), [one]);
 });
 test('local file references survive offline restart and Jira sync without uploading file bytes',async()=>{
  const fixture=jiraFixture(),client=await fixture.makeClient().initialise(),workspace=fixture.makeWorkspace();await workspace.prime(client);await workspace.synchronize(client);
- const value=addDescriptionFiles('- [ ] Read the report',['file:///Users/me/report.pdf']);await workspace.update('KAN-1',{fields:{description:value}});
+ const value=writeDescriptionDocument(parseDescriptionDocument('- [ ] Read the report\nfile:///Users/me/report.pdf'));await workspace.update('KAN-1',{fields:{description:value}});
  const restarted=fixture.makeWorkspace();await restarted.load();await restarted.synchronize(client);
  assert.equal(adfText(fixture.issues.get('KAN-1').fields.description).trimEnd(),value);
  assert.equal(fixture.files.size,0);assert.equal(restarted.queueSummary().pending,0);
@@ -29,8 +35,9 @@ test('local file references survive offline restart and Jira sync without upload
 test('typing and file serialization preserve spaces, tabs and every trailing newline',()=>{
  const files=['file:///Users/example/Screenshot%2014:25.png','file:///Users/example/Second%20file.pdf'];
  for(const body of ['', ' ', '\n', 'First ', 'First\n', 'First \n\nSecond\t \n\n']){
-  assert.deepEqual(descriptionParts(body),{body,files:[]});assert.equal(descriptionWithFiles(body,[]),body);
-  assert.deepEqual(descriptionParts(descriptionWithFiles(body,files)),{body,files});
+  assert.equal(writeDescriptionDocument(parseDescriptionDocument(body)), body);
+  const withFiles = [body, ...files].join('\n');
+  assert.equal(writeDescriptionDocument(parseDescriptionDocument(withFiles)), withFiles);
   assert.equal(descriptionText(toAdf(body,{checklist:true})),body);
  }
  assert.equal(localFileUrl('/Users/example/Screenshot 14:25.png'),'file:///Users/example/Screenshot%2014%3A25.png');

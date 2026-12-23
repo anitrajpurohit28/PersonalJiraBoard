@@ -302,6 +302,31 @@ async function waitForSync(condition) {
   assert.fail("Jira sync did not reach the expected state");
 }
 
+test("queued edits reuse one account check per drain and read each issue's scope once", async () => {
+  const { fixture, workspace, client } = await setup();
+  await workspace.update("KAN-1", { fields: { summary: "First queued change" } });
+  await workspace.update("KAN-2", { fields: { summary: "Second queued change" } });
+  fixture.calls.length = 0;
+
+  await workspace.synchronize(client, { refresh: false });
+  assert.equal(count(fixture, "GET", "/rest/api/3/myself"), 1);
+  const scopeReads = fixture.calls.filter(({ url, method }) => method === "GET" && (url.searchParams.get("jql") || "").startsWith("key in"));
+  assert.equal(scopeReads.length, 2);
+  assert.equal(fixture.calls.length, 11);
+  assert.equal(workspace.queueSummary().pending, 0);
+  assert.equal(fixture.issues.get("KAN-1").fields.summary, "First queued change");
+  assert.equal(fixture.issues.get("KAN-2").fields.summary, "Second queued change");
+
+  await workspace.update("KAN-1", { fields: { summary: "Still queued" } });
+  fixture.state.identity.emailAddress = "wrong@example.com";
+  fixture.calls.length = 0;
+  await assert.rejects(() => workspace.synchronize(client, { refresh: false }), /only accepts/);
+  assert.equal(fixture.calls.length, 1);
+  assert.equal(count(fixture, "GET", "/rest/api/3/myself"), 1);
+  assert.equal(workspace.queueSummary().pending, 1);
+  assert.equal(fixture.issues.get("KAN-1").fields.summary, "First queued change");
+});
+
 test("cached startup and task reads stay local, queued edits upload, and Sync now pulls the board", async () => {
   const { fixture } = await setup();
   const broker = connection(fixture); broker.autoSync = true;
@@ -352,6 +377,102 @@ test("an offline queued edit waits for a recovery event, then drains without mor
     assert.equal(synced.queue.pending, 0);
     assert.equal(fixture.issues.get("KAN-1").fields.summary, "Queued offline");
   } finally { broker.disconnect(); }
+});
+
+test("Local Mode and declining upload keep changes on the device across restarts", async () => {
+  const { fixture } = await setup();
+  const broker = connection(fixture);
+  await broker.connect();
+  const before = fixture.calls.length;
+  assert.equal((await broker.changeLocalMode({ action: "enable" })).syncMode, "local");
+  await broker.command("update", { key: "KAN-1", fields: { summary: "Local edit" } });
+  await broker.command("edit-meta", { key: "KAN-1", refresh: true });
+  await broker.command("details", { key: "KAN-1", refresh: true });
+  await assert.rejects(() => broker.connect(), /approve/i);
+  await assert.rejects(() => broker.command("issues", { refresh: true }), /approve/i);
+  assert.equal(fixture.calls.length, before);
+
+  const restarted = connection(fixture); restarted.autoSync = true;
+  assert.equal((await restarted.status()).syncMode, "local");
+  assert.equal((await restarted.changeLocalMode({ action: "leave", sync: false })).syncMode, "held");
+  const held = connection(fixture); held.autoSync = true;
+  assert.equal((await held.status()).syncMode, "held");
+  await held.command("update", { key: "KAN-2", fields: { summary: "Edit while held" } });
+  await held.tick();
+  await assert.rejects(() => held.changeLocalMode({ action: "resume", sync: false }), /choose/i);
+  assert.equal(fixture.calls.length, before);
+  assert.equal((await held.command("issues")).issues.find(({ key }) => key === "KAN-1").fields.summary, "Local edit");
+  assert.equal(fixture.issues.get("KAN-1").fields.summary, "Task 1");
+
+  await held.changeLocalMode({ action: "resume", sync: true });
+  await held.tick();
+  assert.equal(fixture.issues.get("KAN-1").fields.summary, "Local edit");
+  assert.equal(fixture.issues.get("KAN-2").fields.summary, "Edit while held");
+  held.disconnect();
+});
+
+test("a fresh Local Mode workspace creates tagged tasks and subtasks before Jira and replays them once approved", async () => {
+  const fixture = jiraFixture();
+  const broker = connection(fixture);
+  await broker.changeLocalMode({ action: "enable" });
+  const context = await broker.command("create-meta");
+  await broker.command("tags-init", { tags: [{ id: "local-tag", name: "Local tag", label: "Local_tag" }], assignments: [] });
+  const request = payload("Created without Jira", {
+    projectId: context.project.id, issueTypeId: context.issueType.id,
+    fields: { summary: "Created without Jira", description: "Saved on this device", labels: ["Local_tag"] },
+    subtasks: [payload("Private subtask")],
+    useJiraDefaults: true,
+  });
+  const parent = await broker.command("create", request);
+  await broker.command("update", { key: parent.key, fields: { priority: "local-high" }, action: "done" });
+  await broker.command("comment-add", { key: parent.key, body: "Local comment" });
+  assert.equal(fixture.calls.length, 0);
+  assert.equal(broker.workspace.children(parent.key).length, 1);
+
+  const restarted = connection(fixture);
+  assert.equal((await restarted.status()).syncMode, "local");
+  fixture.state.omitCreateLabels = true;
+  await restarted.changeLocalMode({ action: "leave", sync: true });
+  await restarted.tick();
+  const realKey = restarted.workspace.resolve(parent.key);
+  const uploaded = fixture.issues.get(realKey);
+  assert.equal(uploaded.fields.summary, "Created without Jira");
+  assert.equal(adfText(uploaded.fields.description).trim(), "Saved on this device");
+  assert.deepEqual(uploaded.fields.labels, ["Local_tag"]);
+  assert.equal(uploaded.fields.priority.name, "High");
+  assert.equal(uploaded.fields.status.statusCategory.key, "done");
+  assert.equal(fixture.comments.get(realKey)[0].body.content[0].content[0].text, "Local comment");
+  assert.equal(restarted.workspace.children(realKey).length, 1);
+  await restarted.tick();
+  assert.equal(count(fixture, "POST", "/rest/api/3/issue"), 2);
+  restarted.disconnect();
+});
+
+test("entering Local Mode cancels an in-flight connection and prevents its next Jira request", async () => {
+  const fixture = jiraFixture();
+  let begin;
+  const reachedJira = new Promise((resolve) => { begin = resolve; });
+  let cancelled = false, attempted = 0;
+  const broker = new JiraConnection({
+    workspace: fixture.makeWorkspace(),
+    loadToken: async () => ({ token: "test-token", source: "fixture" }),
+    createClient: () => {
+      const client = fixture.makeClient();
+      client.fetch = (_url, { signal }) => new Promise((_resolve, reject) => {
+        attempted++;
+        signal.addEventListener("abort", () => { cancelled = true; reject(signal.reason); }, { once: true });
+        begin();
+      });
+      return client;
+    },
+  });
+  const connecting = broker.connect().catch(() => {});
+  await reachedJira;
+  await broker.changeLocalMode({ action: "enable" });
+  await connecting;
+  assert.equal(cancelled, true);
+  assert.equal(attempted, 1);
+  assert.equal((await broker.status()).connected, false);
 });
 
 test("more than twenty blocked changes cannot starve an unrelated task", async () => {
@@ -474,6 +595,7 @@ test("opening cached task fields and activity performs no Jira requests, includi
   assert.ok(context.editorSchemas["10001:task"].some(field => field.fieldId === "summary"));
   assert.ok(Object.values(context.editorSchemas).flat().every(field => ["summary", "description", "priority", "duedate", "parent", "labels"].includes(field.fieldId)));
   assert.equal(context.offline, false);
+  assert.equal(context.needsRefresh, false);
 });
 
 test("a slow background field refresh never blocks cached reads or edits, and cannot overwrite a new draft", async () => {
@@ -497,6 +619,35 @@ test("a slow background field refresh never blocks cached reads or edits, and ca
   const refreshed = await refreshing;
   assert.equal(refreshed.issue.fields.summary, "Typing while Jira refreshes");
   assert.equal(broker.workspace.viewIssue("KAN-1").fields.summary, "Typing while Jira refreshes");
+});
+
+test("opening Jira activity fetches missing details once and serves the saved projection offline", async () => {
+  const { fixture } = await setup();
+  const broker = connection(fixture);
+  await broker.connect();
+  delete broker.workspace.state.details["KAN-1"];
+  delete broker.workspace.state.editContexts["KAN-1"];
+  assert.equal((await broker.command("edit-meta", { key: "KAN-1" })).needsRefresh, true);
+  const commentsPath = "/rest/api/3/issue/KAN-1/comment";
+  const before = count(fixture, "GET", commentsPath);
+
+  const loaded = await broker.command("details", { key: "KAN-1", refresh: "missing" });
+  assert.equal(loaded.details.cached, true);
+  assert.equal(count(fixture, "GET", commentsPath), before + 1);
+  await broker.command("details", { key: "KAN-1", refresh: "missing" });
+  assert.equal(count(fixture, "GET", commentsPath), before + 1);
+
+  await broker.changeLocalMode({ action: "enable" });
+  const beforeLocal = fixture.calls.length;
+  assert.equal((await broker.command("edit-meta", { key: "KAN-1" })).needsRefresh, false);
+  const saved = await broker.command("comment-add", { key: "KAN-1", body: "Saved on this device", operationId: randomUUID() });
+  assert.ok(saved.details.comments.some((comment) => comment.pending && adfText(comment.body).includes("Saved on this device")));
+  const offline = await broker.command("details", { key: "KAN-1", refresh: "missing" });
+  assert.deepEqual(offline.details.comments, saved.details.comments);
+  delete broker.workspace.state.details["KAN-1"];
+  const uncachedOffline = await broker.command("details", { key: "KAN-1", refresh: "missing" });
+  assert.equal(uncachedOffline.details.cached, false);
+  assert.equal(fixture.calls.length, beforeLocal);
 });
 
 test("a slow activity refresh does not block local comments or replace pending edits", async () => {

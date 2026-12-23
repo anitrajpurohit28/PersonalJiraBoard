@@ -1,8 +1,12 @@
 import { localSettings } from "../../../config/local-settings.mjs";
 import { requestJiraHelper } from "../../../lib/jira-helper";
 import { assertLocalMutation, errorResponse } from "../../../lib/local-request";
-export async function GET() {
-  try { return Response.json(await requestJiraHelper("app-update-status")); }
+export async function GET(request: Request) {
+  try {
+    const waiting = new URL(request.url).searchParams.get("wait") === "install";
+    if (waiting) assertLocalMutation(request);
+    return Response.json(await requestJiraHelper(waiting ? "app-update-wait" : "app-update-status", "GET", undefined, request.signal));
+  }
   catch (error) { return errorResponse(error, "Unable to check the updater."); }
 }
 export async function POST(request: Request) {

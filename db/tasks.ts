@@ -1,3 +1,4 @@
+import { BOARD_UNDO_MS } from "../lib/board-undo.mjs";
 import { getD1 } from "./index";
 import { personalTagSchema, tagOrderMigration } from "../lib/task-tags";
 import { personalAreaSchema } from "../lib/task-areas";
@@ -53,15 +54,28 @@ export async function ensureTaskSchema() {
   const columnTypes: Record<string, string> = {
     jira_sync_revision: "INTEGER NOT NULL DEFAULT 0",
     jira_is_subtask: "INTEGER NOT NULL DEFAULT 0",
+    duration_minutes: "INTEGER",
+    jira_schedule_known: "INTEGER",
+    recurrence_ready_at: "INTEGER",
     completion_percent: "INTEGER CHECK (completion_percent IS NULL OR (typeof(completion_percent) = 'integer' AND completion_percent BETWEEN 0 AND 100))",
   };
-  for (const name of ["description_format", "jira_status_category", "jira_status_id", "jira_description", "jira_priority_id", "jira_assignee_id", "jira_project_id", "jira_project_key", "jira_issue_type_id", "jira_issue_type", "jira_parent_key", "jira_due_date", "jira_labels", "jira_pending_until", "jira_sync_status", "jira_sync_error", "jira_sync_revision", "jira_is_subtask", "jira_comments", "scheduled_for", "today_section", "completion_percent"]) {
+  for (const name of ["description_format", "jira_status_category", "jira_status_id", "jira_description", "jira_priority_id", "jira_assignee_id", "jira_project_id", "jira_project_key", "jira_issue_type_id", "jira_issue_type", "jira_parent_key", "jira_due_date", "jira_labels", "jira_pending_until", "jira_sync_status", "jira_sync_error", "jira_sync_revision", "jira_is_subtask", "jira_comments", "scheduled_for", "today_section", "completion_percent", "scheduled_time", "duration_minutes", "jira_schedule_known", "recurrence", "recurrence_anchor", "recurrence_current", "recurrence_excluded_dates", "recurrence_end", "recurrence_ready_at", "recurrence_job"]) {
     if (!columns.has(name)) {
       try { await d1.prepare(`ALTER TABLE tasks ADD COLUMN ${name} ${columnTypes[name] || "TEXT"}`).run(); }
       catch (error) { if (!String(error).includes("duplicate column")) throw error; }
     }
   }
   await d1.prepare("CREATE UNIQUE INDEX IF NOT EXISTS tasks_jira_key_idx ON tasks (jira_key)").run();
+  await d1.batch([
+    d1.prepare("CREATE INDEX IF NOT EXISTS tasks_recurrence_ready_idx ON tasks (recurrence_ready_at) WHERE recurrence IS NOT NULL AND archived = 1"),
+    d1.prepare(`CREATE TRIGGER IF NOT EXISTS tasks_recurrence_completed
+      AFTER UPDATE OF archived ON tasks
+      WHEN NEW.archived = 1 AND OLD.archived = 0 AND NEW.recurrence IS NOT NULL
+      BEGIN
+        UPDATE tasks SET recurrence_ready_at = (CAST(strftime('%s', 'now') AS INTEGER) + 1) * 1000 + ${BOARD_UNDO_MS}
+        WHERE id = NEW.id;
+      END`),
+  ]);
   const migrated = await d1.prepare("SELECT name FROM task_migrations WHERE name = 'jira-timestamps-v1'").first();
   if (!migrated) {
     const rows = await d1.prepare("SELECT id, jira_updated_at, jira_created_at FROM tasks WHERE source = 'jira'").all<{ id: number; jira_updated_at: string | null; jira_created_at: string | null }>();

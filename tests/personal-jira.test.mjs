@@ -137,7 +137,8 @@ function database() {
     jira_status_id TEXT, jira_description TEXT, jira_priority_id TEXT, jira_assignee_id TEXT,
     jira_project_id TEXT, jira_project_key TEXT, jira_issue_type_id TEXT, jira_issue_type TEXT,
     jira_parent_key TEXT, jira_due_date TEXT, jira_labels TEXT, jira_pending_until TEXT,
-    jira_sync_status TEXT, jira_sync_error TEXT, jira_sync_revision INTEGER DEFAULT 0, jira_is_subtask INTEGER DEFAULT 0, jira_comments TEXT
+    jira_sync_status TEXT, jira_sync_error TEXT, jira_sync_revision INTEGER DEFAULT 0, jira_is_subtask INTEGER DEFAULT 0, jira_comments TEXT,
+    scheduled_for TEXT, scheduled_time TEXT, duration_minutes INTEGER, jira_schedule_known INTEGER
   ); CREATE TABLE jira_task_aliases (local_key TEXT PRIMARY KEY, jira_key TEXT); CREATE TABLE jira_deleted_tasks (jira_key TEXT PRIMARY KEY)`);
   return db;
 }
@@ -308,4 +309,35 @@ test('Jira completion dates backfill imported history and survive unrelated late
   const reopened=issue('KAN-1');reopened.fields.updated='2026-10-29T09:00:00Z';apply(db,plan(db,[reopened]));assert.equal(db.prepare('SELECT completed_at FROM tasks').get().completed_at,null);
   completed.fields.resolutiondate=null;completed.fields.statuscategorychangedate='2026-10-26T01:00:00Z';completed.fields.updated='2026-10-30T09:00:00Z';apply(db,plan(db,[completed]));assert.equal(db.prepare('SELECT completed_at FROM tasks').get().completed_at,'2026-10-26T01:00:00.000Z');
  }finally{db.close();}
+});
+
+test("Jira schedule snapshots preserve legacy timing when unknown, protect newer changes, and project an explicit clear", () => {
+  const db = database();
+  try {
+    apply(db, plan(db, [{ ...issue(), syncRevision: 1 }]));
+    db.exec("UPDATE tasks SET scheduled_for = '2026-12-01', scheduled_time = '09:30', duration_minutes = 20");
+    const timing = () => db.prepare("SELECT scheduled_for, scheduled_time, duration_minutes, jira_schedule_known FROM tasks").get();
+    const empty = { scheduledFor: null, scheduledTime: null, durationMinutes: null };
+    const moved = { scheduledFor: "2026-12-02", scheduledTime: "15:15", durationMinutes: 45 };
+    apply(db, plan(db, [{ ...issue(), syncRevision: 2 }]));
+    assert.deepEqual(Object.values(timing()), ["2026-12-01", "09:30", 20, null]);
+
+    apply(db, plan(db, [{ ...issue(), syncRevision: 3, schedule: moved, syncStatus: "pending" }]));
+    assert.deepEqual(Object.values(timing()), ["2026-12-02", "15:15", 45, 1]);
+    apply(db, plan(db, [{ ...issue(), syncRevision: 2, schedule: empty }]));
+    assert.deepEqual(Object.values(timing()), ["2026-12-02", "15:15", 45, 1]);
+    apply(db, plan(db, [{ ...issue(), syncRevision: 4, schedule: empty }]));
+    assert.deepEqual(Object.values(timing()), [null, null, null, 1]);
+  } finally { db.close(); }
+});
+
+test("undoing a schedule change can project the older timing without skipping its legacy migration", () => {
+  const db = database();
+  try {
+    const old = { scheduledFor: "2026-12-03", scheduledTime: "11:00", durationMinutes: 30 };
+    apply(db, plan(db, [{ ...issue(), syncRevision: 1, schedule: { ...old, scheduledTime: "14:00" } }]));
+    apply(db, plan(db, [{ ...issue(), syncRevision: 2, schedule: old, scheduleNeedsMigration: true }]));
+    const restored = db.prepare("SELECT scheduled_for, scheduled_time, duration_minutes, jira_schedule_known FROM tasks").get();
+    assert.deepEqual(Object.values(restored), ["2026-12-03", "11:00", 30, null]);
+  } finally { db.close(); }
 });

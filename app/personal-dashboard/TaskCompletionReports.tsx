@@ -6,6 +6,7 @@ import type { Task } from "../../lib/task-types";
 import { areaChoices, type TaskArea } from "../../lib/task-areas";
 import { hasNativeFiles, nativeFiles } from "./native-local-files";
 import { TaskModal } from "./TaskModal";
+import { CompletionGoals } from "./CompletionGoals";
 
 const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const numberFormat = new Intl.NumberFormat();
@@ -56,7 +57,7 @@ export function TaskCompletionReports({ tasks, areas, initialAreaId, today, onCl
   onClose: () => void;
   onOpenTask: (id: number) => void;
 }) {
-  const [view, setView] = useState<"monthly" | "tasks">("monthly");
+  const [view, setView] = useState<"monthly" | "tasks" | "goals">("monthly");
   const [selectedAreaId, setSelectedAreaId] = useState(initialAreaId);
   const [fromDate, setFromDate] = useState<string | null>(null);
   const [toDate, setToDate] = useState<string | null>(null);
@@ -130,14 +131,15 @@ export function TaskCompletionReports({ tasks, areas, initialAreaId, today, onCl
           <div className="segmented report-views" role="group" aria-label="Report view">
             <button type="button" disabled={exporting} aria-pressed={view === "monthly"} onClick={() => { setView("monthly"); clearExportStatus(); }}>Monthly charts</button>
             <button type="button" disabled={exporting} aria-pressed={view === "tasks"} onClick={() => { setView("tasks"); clearExportStatus(); }}>Completed tasks</button>
+            <button type="button" disabled={exporting} aria-pressed={view === "goals"} onClick={() => { setView("goals"); clearExportStatus(); }}>Goals</button>
           </div>
-          <button type="button" disabled={!canExport || exporting} onClick={() => void exportCsv()}>{exporting ? "Saving…" : "Export CSV"}</button>
+          {view !== "goals" ? <button type="button" disabled={!canExport || exporting} onClick={() => void exportCsv()}>{exporting ? "Saving…" : "Export CSV"}</button> : null}
         </div>
         {exportMessage ? <p className="notice" role="status">{exportMessage}</p> : null}
         {exportError ? <p className="notice error" role="alert">{exportError}</p> : null}
         {undated ? <p className="report-note">{numberFormat.format(undated)} {undated === 1 ? "task has" : "tasks have"} no completion date and {undated === 1 ? "is" : "are"} omitted from date reports.</p> : null}
 
-        {view === "monthly" ? (
+        {view === "goals" ? <CompletionGoals key={areaId} areaId={areaId} areaName={areaName} today={today} completions={dated} /> : view === "monthly" ? (
           <section className="report-years" aria-label="Completions by financial year">
             {reports.map((report) => <YearChart key={report.year} report={report} maxCount={maxCount} />)}
           </section>

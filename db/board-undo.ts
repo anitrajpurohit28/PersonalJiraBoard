@@ -4,13 +4,14 @@ import { boardUndoExpired } from "../lib/board-undo.mjs";
 import type { getD1 } from "./index";
 
 type DB = ReturnType<typeof getD1>;
+type ScheduleTiming = { time: string | null; duration: number | null; anchor: string | null; occurrence?: string | null };
 export type WorkflowRow = { id: number; status: string; archived: number; completed_at: string | null; manual_order: number | null; notify_at: string | null; notify_fired: number };
 export type BoardUndoChange =
   | { kind: "jira" }
   | { kind: "reminder"; id: number; date: string; fired: number }
   | { kind: "status"; before: WorkflowRow; status: string; completedAt: string | null }
   | { kind: "area"; id: number; previous: string | null; next: string | null }
-  | { kind: "schedule"; id: number; previous: string | null; next: string | null }
+  | { kind: "schedule"; id: number; previous: string | null; next: string | null; previousTiming?: ScheduleTiming; nextTiming?: ScheduleTiming; projected?: boolean }
   | { kind: "order"; id: number; previous: number | null; next: number };
 
 export const boardUndoSchema = `CREATE TABLE IF NOT EXISTS board_undo (
@@ -54,6 +55,17 @@ function restoreStatement(db: DB, change: Exclude<BoardUndoChange, { kind: "jira
       return db.prepare(`UPDATE personal_task_areas SET area_id = ? WHERE task_id = ? AND area_id IS ?
         AND (? IS NULL OR EXISTS (SELECT 1 FROM personal_areas WHERE id = ?))`).bind(change.previous, change.id, change.next, change.previous, change.previous);
     case "schedule":
+      if (change.previousTiming && change.nextTiming) return db.prepare(`UPDATE tasks
+        SET scheduled_for = ?, scheduled_time = ?, duration_minutes = ?, recurrence_anchor = ?,
+          recurrence_current = CASE WHEN ? THEN ? ELSE recurrence_current END
+        WHERE id = ? AND archived = 0 AND recurrence_anchor IS ? AND (? OR recurrence_current IS ?)
+        AND ((scheduled_for IS ? AND scheduled_time IS ? AND duration_minutes IS ?)
+          OR (? = 1 AND scheduled_for IS ? AND scheduled_time IS ? AND duration_minutes IS ?))`)
+        .bind(change.previous, change.previousTiming.time, change.previousTiming.duration, change.previousTiming.anchor,
+          Number(change.previousTiming.occurrence !== undefined), change.previousTiming.occurrence ?? null,
+          change.id, change.nextTiming.anchor, Number(change.nextTiming.occurrence === undefined), change.nextTiming.occurrence ?? null,
+          change.next, change.nextTiming.time, change.nextTiming.duration,
+          change.projected ? 1 : 0, change.previous, change.previousTiming.time, change.previousTiming.duration);
       return db.prepare("UPDATE tasks SET scheduled_for = ? WHERE id = ? AND archived = 0 AND scheduled_for IS ?")
         .bind(change.previous, change.id, change.next);
     case "order":

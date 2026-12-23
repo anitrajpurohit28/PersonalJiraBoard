@@ -1,6 +1,6 @@
 "use client";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type DragEvent, type MouseEvent } from 'react';
-import { descriptionParts, addDescriptionFiles, descriptionWithFiles, localFileUrl, fileReferenceName } from '../../lib/local-file-references.mjs';
+import { useEffect, useState, type ReactNode, type DragEvent, type MouseEvent } from 'react';
+import { localFileUrl, fileReferenceName } from '../../lib/local-file-references.mjs';
 import { hasNativeFiles, nativeFiles } from './native-local-files';
 export function LocalFileLink({ url, onRemove, showPath=false, selectable=false }: { url: string; onRemove?: () => void; showPath?:boolean; selectable?:boolean }) {
   const [exists,setExists] = useState<boolean | null>(null), [error,setError] = useState('');
@@ -31,22 +31,4 @@ export function FileDropZone({ onFiles, disabled, children, label }: { onFiles: 
     }catch(error){setError((error as Error).message);}
   }
   return <div className={`local-file-drop${dragging?' file-dragging':''}`} aria-label={label} onDragOver={event=>{if(disabled)return;if(event.dataTransfer.types.includes('Files')||event.dataTransfer.types.includes('text/uri-list')){event.preventDefault();event.stopPropagation();setDragging(true);event.dataTransfer.dropEffect='copy';}}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node))setDragging(false);}} onDrop={event=>void drop(event)}>{children}{dragging?<div className="file-drop-hint">Drop to link files</div>:null}{error?<p className="notice error" role="alert">{error}</p>:null}</div>;
-}
-export function LocalFileAttachments({ value, onChange, disabled }: { value:string; onChange:(value:string)=>void; disabled:boolean; compact?:boolean }) {
-  const parts=descriptionParts(value),[error,setError]=useState('');
-  const current=useRef(value);useLayoutEffect(()=>{current.current=value;},[value]);
-  function add(files:string[]) {
-    const next=addDescriptionFiles(current.current,files);
-    if(next.length>32000)throw new Error('The description exceeds 32,000 characters.');
-    onChange(next);setError('');
-  }
-  return <FileDropZone disabled={disabled} label="Description file attachments" onFiles={add}>
-    <div className="local-file-list">{parts.files.map(url=><LocalFileLink key={url} url={url} onRemove={disabled?undefined:()=>onChange(descriptionWithFiles(parts.body,parts.files.filter(file=>file!==url)))} />)}</div>
-    <div className="local-file-actions"><button type="button" disabled={disabled} onClick={()=>{
-      setError('');
-      if(!hasNativeFiles()){setError('Open the desktop app to choose local files.');return;}
-      void nativeFiles('choose').then(reply=>{if(reply.files?.length)add(reply.files);}).catch(error=>setError(error.message));
-    }}>+ Add files</button></div>
-    {error?<p className="notice error" role="alert">{error}</p>:null}
-  </FileDropZone>;
 }

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./styles/personal-board.css";
+import "./styles/planning.css";
 import { defaultTheme, themeBootstrap } from "../lib/theme";
 
 export const metadata: Metadata = {

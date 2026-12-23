@@ -7,6 +7,7 @@ import { jiraPriorityButtons } from "../../lib/jira-fields.mjs";
 import { cachedTaskEditor } from "../../lib/jira-editor-state";
 import { COLUMNS, PRIORITY_OPTIONS, type JiraEditorContext, type JiraSession, type Task } from "../../lib/task-types";
 import type { TaskArea } from "../../lib/task-areas";
+import { JiraExternalLink } from "./JiraTaskLink";
 import { requestJson } from "./api";
 
 export type TaskMenuTarget = { taskId: number; x: number; y: number; origin: HTMLElement };
@@ -68,7 +69,7 @@ export function TaskContextMenu({ target, task, session, areas, onClose, onOpen,
     <section className="context-actions">
       <button type="button" className="context-action" onClick={() => act(() => onMove(task.archived ? "restore" : "done"))}>{task.archived ? "Restore task" : "Mark as Done"}<span aria-hidden="true">✓</span></button>
       {task.source === "jira" && !task.isSubtask && !task.parentKey ? <button type="button" className="context-action" onClick={() => act(onAddSubtask)}>Add subtask <span aria-hidden="true">+</span></button> : null}
-      {task.jiraUrl ? <a className="context-action" href={task.jiraUrl} target="_blank" rel="noopener noreferrer" onClick={onClose}>Open in WebJira <span aria-hidden="true">↗</span></a> : null}
+      <JiraExternalLink className="context-action" href={task.jiraUrl} onClick={onClose}>Open in WebJira <span aria-hidden="true">↗</span></JiraExternalLink>
     </section>
     {error ? <p className="context-hint">{error}</p> : null}
     <button type="button" className="context-action context-delete" onClick={() => act(onDelete)}>Delete task</button>

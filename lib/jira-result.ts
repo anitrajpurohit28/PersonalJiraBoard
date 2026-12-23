@@ -11,7 +11,16 @@ export async function cacheJiraResult(payload: Record<string, unknown>, options:
   if (typeof payload.accountId !== "string") throw new Error("Jira returned an incomplete account.");
   const issues = Array.isArray(payload.issues) ? payload.issues : payload.issue ? [payload.issue] : [];
   const scope = configuredBoardId ? { kind: "board" as const, boardId: configuredBoardId } : { kind: "personal" as const };
-  const result = await mergePersonalJiraIssues(issues as JiraIssue[], baseUrl, payload.accountId, scope, { ...options, aliases: payload.aliases as Record<string, string> | undefined, deletedKeys: payload.deletedKeys as string[] | undefined, revision: typeof payload.revision === "number" ? payload.revision : undefined, snapshotStartedAt: typeof payload.snapshotStartedAt === "string" ? payload.snapshotStartedAt : undefined });
+  const result = await mergePersonalJiraIssues(issues as JiraIssue[], baseUrl, payload.accountId, scope, {
+    ...options,
+    // A draft workspace has never downloaded the Jira board. Its rows cannot
+    // determine which Jira tasks are still in scope.
+    ...(payload.localDraft === true ? { complete: false } : {}),
+    aliases: payload.aliases as Record<string, string> | undefined,
+    deletedKeys: payload.deletedKeys as string[] | undefined,
+    revision: typeof payload.revision === "number" ? payload.revision : undefined,
+    snapshotStartedAt: typeof payload.snapshotStartedAt === "string" ? payload.snapshotStartedAt : undefined,
+  });
   if (payload.tagsMigrated === true && payload.tagCatalog) await mergeJiraTags(await ensureTaskSchema(), payload.tagCatalog, Number(payload.revision || 0));
   if (payload.areasMigrated === true && payload.areaCatalog) await mergeJiraAreas(await ensureTaskSchema(), payload.areaCatalog, issues as Array<{ key: string; fields: Record<string, unknown> }>, Number(payload.revision || 0));
   return result;

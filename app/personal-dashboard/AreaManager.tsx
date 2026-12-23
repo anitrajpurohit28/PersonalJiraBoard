@@ -2,6 +2,7 @@
 import { useState, type FormEvent } from "react";
 import { settings } from "../../config/settings.mjs";
 import type { TaskArea, AreaSyncInfo } from "../../lib/task-areas";
+import { JiraExternalLink } from "./JiraTaskLink";
 import { TaskModal } from "./TaskModal";
 import { requestJson } from "./api";
 
@@ -24,7 +25,7 @@ export function AreaManager({ areas, sync, onChanged, onClose }: { areas: TaskAr
     {!sync.ready ? <p className="notice" role="status">{sync.message}</p> : null}
     <div className="area-manager-list" aria-label="Saved areas">{areas.map((area) => <div className="saved-area-row jira-area-row" key={area.id}><span>{area.name}</span>{area.disabled ? <small className="muted">Disabled in Jira</small> : null}</div>)}</div>
     <p className="muted">To add, rename or remove choices, edit the Area field in Jira Space settings → Fields. The app imports your changes automatically.</p>
-    <div className="form-actions"><a href={settings.jiraUrl} target="_blank" rel="noreferrer">Open Jira ↗</a><span className="muted">Task moves work offline and sync after reconnecting.</span><button type="button" onClick={onClose}>Done</button></div>
+    <div className="form-actions"><JiraExternalLink href={settings.jiraUrl}>Open Jira ↗</JiraExternalLink><span className="muted">Task moves work offline and sync after reconnecting.</span><button type="button" onClick={onClose}>Done</button></div>
   </TaskModal>;
   return <TaskModal title="Areas" busy={busy} onClose={onClose}>
     <p className="muted">Separate your tasks into areas such as Work, Personal or Learn. Each task belongs to one area; its subtasks follow it.</p>

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pendingAreaCounts,countTasksByLevel,taskCountLabel} from '../lib/board-summary.ts';
-import {completionDay,completedTaskMonths,completionCsv,completionRows,datedCompletions,financialYearReports,monthlyTotalsCsv} from '../lib/completion-report.ts';
+import {completionDay,completionGoals,completedTaskMonths,completionCsv,completionRows,datedCompletions,financialYearReports,monthlyTotalsCsv} from '../lib/completion-report.ts';
 const task=(id,completedAt,extra={})=>({id,jiraKey:`KAN-${id}`,title:`Task ${id}`,source:'jira',completedAt,archived:true,...extra});
 const group=(id,date,extra={})=>({key:`KAN-${id}`,parent:task(id,date),children:[],matches:[task(id,date)],...extra});
 function zone(name,run){const before=process.env.TZ;process.env.TZ=name;try{run();}finally{if(before===undefined)delete process.env.TZ;else process.env.TZ=before;}}
@@ -107,3 +107,10 @@ test('date-range reports include both endpoints and serialize the exact results 
     '"2026-04-02","\'=1+1","Work","Subtask","KAN-2"\r\n' +
     '"2026-04-01","Draft ""Q1"", review","Work","Main task","KAN-1"\r\n');
 }));
+
+
+test('completion goals reset each Monday and today excludes future completion dates', () => {
+  const rows = ['2025-12-28', '2025-12-29', '2026-01-01', '2026-01-02', '2026-01-05'].map((day) => ({ day }));
+  assert.deepEqual(completionGoals(rows, '2026-01-01'), { daily: 1, weekly: 2 });
+  assert.deepEqual(completionGoals(rows, '2026-01-05'), { daily: 1, weekly: 1 });
+});

@@ -1,14 +1,17 @@
 import { applyLabelDelta, labelDelta, readTagCatalog, changeTagCatalog } from "../lib/jira-tags.mjs";
 import { findAreaField, readAreaCatalog, areaOptionId } from "../lib/jira-areas.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { settings, configuredSite, configuredCloudId, configuredBoardId } from "../config/settings.mjs";
 import { readJiraIssues, verifyIdentity, ISSUE_FIELDS } from "../lib/jira-reader.mjs";
 import { jiraSiteOrigin } from "../lib/jira-personal.mjs";
 import { jiraError, validIssueKey, normalizedDate, publicFields, personalFields, toAdf, MAX_ATTACHMENT_BYTES } from "../lib/jira-fields.mjs";
 import { readCreateReceipt, writeCreateReceipt } from "./jira-credentials.mjs";
+import { SCHEDULE_PROPERTY, personalSchedule, scheduledStartField, jiraScheduledStart, scheduleProperty, jiraIssueSchedule } from "./jira-schedule.mjs";
 
 const canonical = (value) => value && typeof value === "object" ? Array.isArray(value) ? value.map(canonical) : Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
 export const OPERATION_PROPERTY = "personal-jira-board.operation";
+const verifiedSync = new AsyncLocalStorage();
 
 export async function jiraPages(request, path, property = "values") {
   const values = [];
@@ -39,6 +42,13 @@ export class JiraApi {
     this.tail = Promise.resolve();
     this.created = new Map();
     this.active = true;
+    this.cancellation = new AbortController();
+  }
+
+  close() {
+    this.active = false;
+    this.authorization = "";
+    this.cancellation.abort();
   }
 
   exclusive(work) {
@@ -53,7 +63,7 @@ export class JiraApi {
     let response;
     try {
       response = await this.fetch(`${this.restBase}${pathname}`, {
-        method, redirect: "manual", signal: AbortSignal.timeout(method === "GET" ? 10000 : 45000),
+        method, redirect: "manual", signal: AbortSignal.any([this.cancellation.signal, AbortSignal.timeout(method === "GET" ? 10000 : 45000)]),
         headers: { Accept: "application/json", Authorization: this.authorization, ...(body instanceof FormData ? { "X-Atlassian-Token": "no-check" } : body ? { "Content-Type": "application/json" } : {}) },
         body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
       });
@@ -90,17 +100,27 @@ export class JiraApi {
   }
 
   async verify() {
+    if (!this.active) throw jiraError("Jira sync is paused.", 503, { retryable: true });
+    const sync = verifiedSync.getStore();
+    if (sync?.client === this) return sync.identity;
     this.identity = verifyIdentity(await this.request("/rest/api/3/myself"), this.configuration.email);
     return this.identity;
+  }
+
+  async withVerifiedIdentity(work) {
+    // A queue drain can call several methods that also verify direct callers.
+    // Reuse its check only for work running within this specific drain.
+    const identity = await this.verify();
+    return verifiedSync.run({ client: this, identity }, work);
   }
 
   async initialise() {
     try { await this.verify(); }
     catch (error) {
-      if (!this.baseUrl || ![401, 403].includes(error.status)) throw error;
+      if (!this.active || !this.baseUrl || ![401, 403].includes(error.status)) throw error;
       // Scoped API tokens use Atlassian's API gateway. Discover its cloud ID
       // from the configured site without sending a credential to another host.
-      const response = await this.fetch(`${this.baseUrl}/_edge/tenant_info`, { redirect: "error", signal: AbortSignal.timeout(15000) });
+      const response = await this.fetch(`${this.baseUrl}/_edge/tenant_info`, { redirect: "error", signal: AbortSignal.any([this.cancellation.signal, AbortSignal.timeout(15000)]) });
       const tenant = await response.json();
       if (!response.ok || !/^[a-f0-9-]{36}$/i.test(tenant.cloudId || "")) throw error;
       this.cloudId = tenant.cloudId;
@@ -144,6 +164,7 @@ export class JiraApi {
     const fields = await request("/rest/api/3/field").catch(() => []);
     const area = findAreaField(Array.isArray(fields) ? fields : [], projects.map((project) => project.id), this.areaFieldId);
     this.areaFieldId = area?.id || null;
+    this.scheduleFieldId = scheduledStartField(fields);
     this.metadata.areaCatalog = area ? { fieldId: area.id, name: area.name, projectId: String(area.scope?.project?.id || projects[0]?.id || ""), options: [], ready: false, message: "Add the existing Area field to Task and Subtask in Jira Space settings → Work types." } : readAreaCatalog(null);
     if (area) await this.refreshAreaCatalog();
     this.metadataFetchedAt = Date.now();
@@ -185,8 +206,34 @@ export class JiraApi {
       if (Date.now() - this.metadataFetchedAt > 300000) await this.loadMetadata();
       const snapshotStartedAt = new Date().toISOString();
       const issues = await readJiraIssues((path) => this.request(path), { boardId: this.configuration.boardId, accountId: this.identity.accountId, extraFields: this.areaFieldId ? [this.areaFieldId] : [] });
-      return { issues, snapshotStartedAt };
+      // The Jira Software board API does not return issue properties. Fetch
+      // only the schedule property for its already scoped issues during refresh.
+      const schedules = await this.readSchedules(issues.map((issue) => issue.key));
+      return { issues: issues.map((issue) => ({ ...issue, ...schedules.get(issue.key) })), snapshotStartedAt };
     });
+  }
+
+  async readSchedules(keys) {
+    const schedules = new Map();
+    for (let start = 0; start < keys.length; start += 50) {
+      const pageKeys = keys.slice(start, start + 50);
+      const params = new URLSearchParams({ jql: `key in (${pageKeys.map((key) => JSON.stringify(key)).join(",")})`, fields: "summary", properties: SCHEDULE_PROPERTY, maxResults: "50" });
+      const tokens = new Set();
+      do {
+        let result;
+        try { result = await this.request(`/rest/api/3/search/jql?${params}`); }
+        catch (error) {
+          // Do not hide otherwise readable board tasks for tokens without JQL access.
+          if ([403, 404].includes(error.status)) return schedules;
+          throw error;
+        }
+        for (const issue of result.issues || []) if (pageKeys.includes(issue.key)) schedules.set(issue.key, jiraIssueSchedule(issue));
+        if (result.isLast || !result.nextPageToken || tokens.has(result.nextPageToken)) break;
+        tokens.add(result.nextPageToken);
+        params.set("nextPageToken", result.nextPageToken);
+      } while (tokens.size < pageKeys.length);
+    }
+    return schedules;
   }
 
   project(projectId) {
@@ -215,7 +262,9 @@ export class JiraApi {
 
   async issue(key) {
     if (!validIssueKey(key)) throw jiraError("Invalid Jira issue key.");
-    return this.request(`/rest/api/3/issue/${key}?fields=${ISSUE_FIELDS}${this.areaFieldId ? `,${this.areaFieldId}` : ""}`);
+    const fields = [ISSUE_FIELDS, this.areaFieldId, this.scheduleFieldId].filter(Boolean).join(",");
+    const issue = await this.request(`/rest/api/3/issue/${key}?fields=${fields}&properties=${SCHEDULE_PROPERTY}`);
+    return { ...issue, ...jiraIssueSchedule(issue) };
   }
 
   async scopedIssue(key) {
@@ -223,6 +272,37 @@ export class JiraApi {
     const found = await readJiraIssues((path) => this.request(path), { boardId: this.configuration.boardId, accountId: this.identity.accountId, keys: [key], extraFields: this.areaFieldId ? [this.areaFieldId] : [] });
     if (!found.some((issue) => issue.key === key)) throw jiraError("This issue is outside your configured Jira board.", 403);
     return this.issue(key);
+  }
+
+  async setSchedule(key, { schedule, seed }, current) {
+    return this.exclusive(async () => {
+      const updatedAt = new Date(Math.max(Date.now(), (Date.parse(current.scheduleUpdatedAt) || 0) + 1)).toISOString();
+      const property = scheduleProperty(schedule, updatedAt);
+      const dateTime = jiraScheduledStart(schedule);
+      const body = { properties: [property] };
+      if (this.scheduleFieldId && dateTime !== undefined && (!seed || !current.fields[this.scheduleFieldId])) {
+        const edit = await this.request(`/rest/api/3/issue/${key}/editmeta`).catch((error) => {
+          if ([403, 404].includes(error.status)) return null;
+          throw error;
+        });
+        const fields = edit?.fields;
+        if (scheduledStartField(fields) === this.scheduleFieldId && (!fields[this.scheduleFieldId]?.required || dateTime !== null)) {
+          body.fields = { [this.scheduleFieldId]: dateTime };
+        }
+      }
+      const alreadySet = JSON.stringify(current.schedule) === JSON.stringify(schedule);
+      const fieldsChanged = body.fields && normalizedDate(current.fields[this.scheduleFieldId]) !== normalizedDate(dateTime);
+      if (!alreadySet || fieldsChanged) {
+        try { await this.request(`/rest/api/3/issue/${key}`, { method: "PUT", body }); }
+        catch (error) {
+          if (!body.fields || error.status !== 400) throw error;
+          // If a Jira screen changes between metadata and write, preserve the
+          // schedule on the issue even if its optional display field is rejected.
+          await this.request(`/rest/api/3/issue/${key}`, { method: "PUT", body: { properties: [property] } });
+        }
+      }
+      return { issue: { ...current, schedule, scheduleUpdatedAt: alreadySet ? current.scheduleUpdatedAt : updatedAt } };
+    });
   }
 
   async transitionOptions(key) {
@@ -253,7 +333,12 @@ export class JiraApi {
       }
       fields.project = { id: context.project.id };
       fields.issuetype = { id: context.issueType.id };
-      const signature = createHash("sha256").update(JSON.stringify(canonical(fields))).digest("hex");
+      const schedule = payload.schedule === undefined ? undefined : personalSchedule(payload.schedule);
+      const signature = createHash("sha256").update(JSON.stringify(canonical(schedule ? { fields, schedule } : fields))).digest("hex");
+      const dateTime = schedule && jiraScheduledStart(schedule);
+      // Creation metadata can expose a smaller set of fields than Edit.
+      const visibleField = scheduledStartField(context.fields);
+      const visibleStart = dateTime && visibleField === this.scheduleFieldId ? visibleField : null;
       const receipt = this.created.get(payload.requestId) || await this.readReceipt(payload.requestId);
       if (receipt && receipt.signature !== signature) throw jiraError("This request ID has already been used. Reopen New task to create a different issue.", 409);
       let key = receipt?.key;
@@ -267,7 +352,16 @@ export class JiraApi {
       if (!key) {
         await this.writeReceipt(payload.requestId, { signature, state: "pending" });
         let created;
-        try { created = await this.request("/rest/api/3/issue", { method: "POST", body: { fields, properties: [{ key: OPERATION_PROPERTY, value: { id: payload.requestId } }] } }); }
+        const properties = [{ key: OPERATION_PROPERTY, value: { id: payload.requestId } }];
+        if (schedule) properties.push(scheduleProperty(schedule, payload.scheduleUpdatedAt || new Date().toISOString()));
+        try {
+          const body = { fields: visibleStart ? { ...fields, [visibleStart]: dateTime } : fields, properties };
+          try { created = await this.request("/rest/api/3/issue", { method: "POST", body }); }
+          catch (error) {
+            if (!visibleStart || error.status !== 400) throw error;
+            created = await this.request("/rest/api/3/issue", { method: "POST", body: { fields, properties } });
+          }
+        }
         catch (error) { await this.writeReceipt(payload.requestId, { signature, state: error.uncertain ? "unknown" : "rejected" }); throw error; }
         key = created.key;
         if (!validIssueKey(key)) throw jiraError("Jira did not return the new issue key. Check Jira before retrying.", 502, { uncertain: true });
@@ -281,7 +375,9 @@ export class JiraApi {
       try { issue = await this.issue(key); }
       catch { warning = `${warning} Created ${key} in Jira, but it could not be refreshed. Sync again to load its details.`.trim(); }
       const draft = { id: key, key, fields: { ...fields, summary: fields.summary, reporter: { accountId: this.identity.accountId }, created: new Date().toISOString() } };
-      return { key, issue: issue || draft, warning, created: true, baseUrl: this.baseUrl, accountId: this.identity.accountId, snapshotStartedAt: new Date().toISOString() };
+      const projected = issue || draft;
+      if (schedule && !projected.schedule) Object.assign(projected, { schedule, scheduleUpdatedAt: payload.scheduleUpdatedAt });
+      return { key, issue: projected, warning, created: true, baseUrl: this.baseUrl, accountId: this.identity.accountId, snapshotStartedAt: new Date().toISOString() };
     });
   }
 
@@ -333,11 +429,12 @@ export class JiraApi {
     });
   }
 
-  async update(key, payload) {
+  async update(key, payload, checkCurrent) {
     return this.exclusive(async () => {
       await this.verify();
       let current = await this.scopedIssue(key);
-      if (payload.expectedUpdatedAt && normalizedDate(current.fields.updated) !== normalizedDate(payload.expectedUpdatedAt)) throw jiraError("This task changed in Jira. Reload its details before saving so those changes are not overwritten.", 409);
+      if (checkCurrent) checkCurrent(current);
+      else if (payload.expectedUpdatedAt && normalizedDate(current.fields.updated) !== normalizedDate(payload.expectedUpdatedAt)) throw jiraError("This task changed in Jira. Reload its details before saving so those changes are not overwritten.", 409);
       if ((payload.fields && Object.keys(payload.fields).length) || current.fields.assignee?.accountId !== this.identity.accountId) {
         const metadata = publicFields((await this.request(`/rest/api/3/issue/${key}/editmeta`)).fields);
         const { fields } = personalFields(metadata, payload.fields || {}, this.identity.accountId);

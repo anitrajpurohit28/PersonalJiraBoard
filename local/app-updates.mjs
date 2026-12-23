@@ -1,5 +1,6 @@
 import { readFile, writeFile, mkdir, cp, chmod, rm, open, rename } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { EventEmitter, once } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +71,7 @@ export class AppUpdater {
     this.accessFile = accessFile; this.githubToken = null; this.githubAccessSaved = false;
     this.candidate = null; this.preparing = false; this.progress = null;
     this.ready = null; this.installRequest = null;
+    this.installEvents = new EventEmitter();
   }
   status() {
     let lastUpdate = null;
@@ -81,6 +83,18 @@ export class AppUpdater {
       progress: this.progress, installRequest: this.installRequest,
       candidate: this.candidate ? { version: this.candidate.version } : null,
     };
+  }
+  async waitForInstall(signal) {
+    const waiting = this.installRequest?.phase === 'waiting' && this.installRequest.expiresAt > Date.now();
+    if (!waiting) {
+      const deadline = AbortSignal.timeout(30_000);
+      try {
+        await once(this.installEvents, 'waiting', { signal: signal ? AbortSignal.any([deadline, signal]) : deadline });
+      } catch (error) {
+        if (error.name !== 'AbortError') throw error;
+      }
+    }
+    return this.installRequest;
   }
   async savedToken() {
     if (!this.accessFile) return null;
@@ -180,6 +194,7 @@ export class AppUpdater {
     if (ready !== this.ready) throw new Error('Download and verify the update before installing.');
     if (this.installRequest?.phase === 'installing') throw new Error('An update is already installing.');
     this.installRequest = { ...ready, phase: 'waiting', expiresAt: Date.now() + 120000 };
+    this.installEvents.emit('waiting');
     return this.status();
   }
   claimInstall(jobId) {

@@ -46,9 +46,8 @@ export function TaskGroupCard({ group, filterSubtasks = false, today, todayAreaN
     event.stopPropagation();
     if (disabled || dragged.archived || (event.target instanceof Element && event.target.closest("a[href]"))) return;
     if (placement) { placement.onDragStart(event); return; }
-    if (!onDragStart || task?.archived) return;
     writeTaskDragData(event.dataTransfer, dragged);
-    onDragStart(dragged.id);
+    if (!task?.archived) onDragStart?.(dragged.id);
   }
   const renderChild = (child: Task) => {
     const placement = selectable.has(child.id) ? todayPlacement?.(child) : undefined;
@@ -62,7 +61,7 @@ export function TaskGroupCard({ group, filterSubtasks = false, today, todayAreaN
         event.stopPropagation();
         onContextMenu(child, event);
       }}
-      draggable={!disabled && !child.archived && Boolean(placement || (onDragStart && !task?.archived))}
+      draggable={!disabled && !child.archived}
       onDragStart={(event) => startTaskDrag(event, child, placement)}
       onDragEnd={(event) => { event.stopPropagation(); (placement?.onDragEnd ?? onDragEnd)?.(); }}
       onDragEnter={todayPlacement ? undefined : (event) => event.preventDefault()}
@@ -112,7 +111,7 @@ export function TaskGroupCard({ group, filterSubtasks = false, today, todayAreaN
       event.stopPropagation();
       onContextMenu(task, event);
     }}
-    draggable={Boolean(task && !disabled && !task.archived && (parentPlacement || onDragStart))}
+    draggable={Boolean(task && !disabled && !task.archived)}
     onDragStart={(event) => { if (task) startTaskDrag(event, task, parentPlacement); }}
     onDragEnd={parentPlacement?.onDragEnd ?? onDragEnd}
     onDragOver={todayPlacement ? undefined : (event) => {

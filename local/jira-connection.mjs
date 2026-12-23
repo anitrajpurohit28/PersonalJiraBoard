@@ -7,18 +7,22 @@ import { CORE_JIRA_FIELDS, jiraError } from "../lib/jira-fields.mjs";
 export class JiraConnection {
   constructor({ loadToken = loadApiToken, saveToken = saveApiToken, createClient = (token) => new JiraApi(token), workspace = new JiraWorkspace(), autoSync = true } = {}) {
     this.loadToken = loadToken; this.saveToken = saveToken; this.createClient = createClient; this.workspace = workspace; this.autoSync = autoSync;
-    this.client = null; this.bootChecked = false; this.hasCredential = false; this.credentialSource = null;
+    this.client = null; this.connectingClient = null; this.bootChecked = false; this.hasCredential = false; this.credentialSource = null;
     this.sessionCredential = null; this.connectionError = null;
     this.connecting = null; this.syncing = null; this.refreshing = false; this.syncTimer = null;
-    this.generation = 0; this.paused = false;
-    this.phase = "disconnected"; this.message = "Connect Jira once to enable offline tasks and automatic sync.";
+    this.generation = 0; this.paused = false; this.modeChanging = false;
+    this.phase = "disconnected"; this.message = "Turn on Local Mode to work on this device, or connect Jira to sync your board.";
   }
   publicStatus() {
     const profile = this.workspace.profile;
+    const syncMode = this.workspace.state.syncMode;
+    const modeMessage = syncMode === "local" ? "Local Mode is on. Changes are saved on this device." : syncMode === "held" ? "Jira sync is on hold until you approve it." : null;
     return {
       protocolVersion: helperProtocolVersion, configId: configurationId,
-      connected: Boolean(this.client) && this.phase === "connected", availableOffline: this.workspace.available,
-      phase: this.phase, message: this.message, connectionError: this.connectionError, paused: this.paused, syncing: Boolean(this.syncing),
+      connected: Boolean(this.activeClient), availableOffline: this.workspace.available,
+      syncMode, localDraft: profile?.localDraft === true, phase: syncMode === "local" ? "local" : syncMode === "held" ? "paused" : this.phase,
+      message: modeMessage ?? this.message, connectionError: modeMessage ? null : this.connectionError,
+      paused: this.paused || this.syncBlocked, syncing: Boolean(this.syncing),
       account: profile?.identity.emailAddress || this.client?.identity?.emailAddress || null,
       accountId: profile?.identity.accountId || this.client?.identity?.accountId || null,
       accountDisplayName: profile?.identity.displayName || null,
@@ -30,6 +34,7 @@ export class JiraConnection {
   }
   async status() {
     await this.workspace.load();
+    if (this.syncBlocked) return this.publicStatus();
     if (!this.bootChecked) {
       this.bootChecked = true;
       const generation = this.generation;
@@ -49,7 +54,7 @@ export class JiraConnection {
     return this.publicStatus();
   }
   kick() {
-    if (!this.autoSync || this.paused || this.connecting || this.syncing || !this.hasCredential) return;
+    if (!this.autoSync || this.syncBlocked || this.paused || this.connecting || this.syncing || !this.hasCredential) return;
     clearTimeout(this.syncTimer);
     this.syncTimer = null;
     const next = this.workspace.nextSyncAt();
@@ -62,25 +67,30 @@ export class JiraConnection {
     this.syncTimer.unref();
   }
   async connect(payload = {}) {
-    if (this.connecting) {
+    await this.workspace.load();
+    if (this.syncBlocked) throw jiraError("Approve Jira sync before connecting.", 409);
+    while (this.connecting) {
       if (!payload.apiToken) return this.connecting;
       // Do not discard a newly pasted token in favour of a startup attempt.
       await this.connecting.catch(() => {});
+      if (this.syncBlocked) throw jiraError("Approve Jira sync before connecting.", 409);
     }
     this.bootChecked = true; this.paused = false;
     const generation = ++this.generation;
     this.connectionError = null;
     this.phase = "connecting"; this.message = "Connecting to Jira…";
     this.connecting = (async () => {
-      await this.workspace.load();
       const saved = payload.apiToken ? { token: validateApiToken(payload.apiToken), source: "entered for this session" } : this.sessionCredential || await this.loadToken();
+      if (generation !== this.generation || this.syncBlocked) throw jiraError("The Jira connection was cancelled.", 409);
       if (!saved) throw jiraError("Add your Jira API token to config/credentials.json or enter it in Connect Jira.", 401);
-      const client = this.createClient(saved.token); await client.initialise();
+      const client = this.createClient(saved.token); this.connectingClient = client;
+      await client.initialise();
       if (generation !== this.generation) throw jiraError("The Jira connection was cancelled.", 409);
       if (payload.apiToken && payload.remember === true) { await this.saveToken(saved.token); saved.source = "saved on this device"; }
       await this.workspace.run(() => this.workspace.prime(client));
       if (generation !== this.generation) throw jiraError("The Jira connection was cancelled.", 409);
-      if (this.client) this.client.active = false;
+      this.client?.close();
+      this.connectingClient = null;
       if (payload.apiToken) this.sessionCredential = { ...saved };
       this.client = client; this.hasCredential = true; this.credentialSource = saved.source;
       this.phase = "connected"; this.message = "Jira connected. Changes sync automatically.";
@@ -96,23 +106,55 @@ export class JiraConnection {
       return this.publicStatus();
     }).finally(() => {
       if (generation !== this.generation) return;
+      this.connectingClient?.close();
+      this.connectingClient = null;
       this.connecting = null;
       if (this.client && this.phase === "connected") this.kick();
     });
     return this.connecting;
   }
-  disconnect() {
-    this.generation++; this.paused = true; this.bootChecked = true;
+  get syncBlocked() { return this.modeChanging || this.workspace.state.syncMode !== "normal"; }
+  stopTransport() {
+    this.generation++;
     clearTimeout(this.syncTimer); this.syncTimer = null;
-    if (this.client) { this.client.active = false; this.client.authorization = ""; }
-    this.client = null; this.connecting = null; this.sessionCredential = null; this.connectionError = null;
+    this.client?.close(); this.connectingClient?.close();
+    this.client = null; this.connectingClient = null; this.connecting = null; this.connectionError = null;
+  }
+  disconnect() {
+    this.stopTransport();
+    this.paused = true; this.bootChecked = true; this.sessionCredential = null;
     if (this.credentialSource === "entered for this session") { this.hasCredential = false; this.credentialSource = null; }
     this.phase = "paused"; this.message = "Sync paused. You can work offline; reconnect Jira to upload your saved changes.";
     return this.publicStatus();
   }
+  async changeLocalMode({ action, sync, schedules } = {}) {
+    await this.workspace.load();
+    if (this.modeChanging) throw jiraError("Local Mode is already changing. Try again in a moment.", 409);
+    const current = this.workspace.state.syncMode;
+    let mode;
+    if (action === "enable") mode = "local";
+    else if (action === "leave" && current === "local" && typeof sync === "boolean") mode = sync ? "normal" : "held";
+    else if (action === "resume" && current === "held" && sync === true) mode = "normal";
+    else throw jiraError("Choose whether to sync the saved changes. Reopen the prompt if Local Mode has changed.", 409);
+    if (mode === current) return this.publicStatus();
+
+    this.modeChanging = true;
+    try {
+      const inFlight = [this.connecting, this.syncing].filter(Boolean);
+      this.stopTransport();
+      this.paused = true; this.phase = "paused"; this.message = "Jira sync is paused.";
+      await Promise.allSettled(inFlight);
+      await this.workspace.run(() => this.workspace.setSyncMode(mode, schedules));
+      if (mode === "normal") {
+        this.paused = false; this.bootChecked = false;
+        this.phase = "disconnected"; this.message = "Jira sync approved. Connecting to Jira…";
+      }
+    } finally { this.modeChanging = false; }
+    return this.publicStatus();
+  }
   async tick({ refresh = true } = {}) {
     await this.workspace.load();
-    if (this.paused) return;
+    if (this.syncBlocked || this.paused) return;
     if (this.syncing) {
       if (!refresh || this.refreshing) return this.syncing;
       await this.syncing;
@@ -124,9 +166,9 @@ export class JiraConnection {
     this.refreshing = refresh || !this.workspace.state.lastSyncedAt;
     this.syncing = (async () => {
       if (this.connecting) await this.connecting;
-      if (!this.paused && (!this.client || this.phase !== "connected")) await this.connect();
+      if (!this.syncBlocked && !this.paused && (!this.client || this.phase !== "connected")) await this.connect();
       const client = this.client;
-      if (this.paused || !client || this.phase !== "connected") return false;
+      if (this.syncBlocked || this.paused || !client || this.phase !== "connected") return false;
       try {
         await this.workspace.synchronize(client, { refresh: this.refreshing });
         if (client === this.client) { this.connectionError = null; this.phase = "connected"; this.message = "Jira connected. Changes sync automatically."; }
@@ -150,8 +192,9 @@ export class JiraConnection {
       if (completed) this.kick();
     }
   }
-  get activeClient() { return this.phase === "connected" && !this.paused ? this.client : null; }
+  get activeClient() { return this.phase === "connected" && !this.paused && !this.syncBlocked ? this.client : null; }
   async clientForRead() {
+    if (this.syncBlocked) return null;
     if (this.phase === "cached" || this.connecting) await this.connect();
     return this.activeClient;
   }
@@ -159,6 +202,13 @@ export class JiraConnection {
     await this.workspace.load();
     if (action === "queue") return { ...this.publicStatus(), ...this.workspace.snapshot() };
     if (action === "issues" && (payload.refresh === true || payload.retryPending === true)) {
+      if (this.syncBlocked) throw jiraError("Approve Jira sync before uploading or refreshing tasks.", 409);
+      if (payload.refresh === true && payload.schedules !== undefined) {
+        await this.workspace.run(() => {
+          if (this.syncBlocked) throw jiraError("Approve Jira sync before uploading task schedules.", 409);
+          return this.workspace.seedSchedules(payload.schedules);
+        });
+      }
       await this.tick({ refresh: payload.refresh === true });
     }
     if (!this.workspace.available) {
@@ -175,9 +225,12 @@ export class JiraConnection {
     if (action === "edit-meta") {
       const refresh = payload.refresh === true || (payload.refresh === "missing" && this.workspace.needsEditContext(payload.key));
       const readClient = refresh ? client || await this.clientForRead() : null;
-      result = { ...await this.workspace.editContext(payload.key, readClient), offline: !this.activeClient };
+      const context = await this.workspace.editContext(payload.key, readClient);
+      const canRefresh = !this.syncBlocked && !this.paused && (this.phase === "cached" || Boolean(this.activeClient));
+      result = { ...context, offline: !this.activeClient, needsRefresh: canRefresh && this.workspace.needsEditContext(payload.key) };
     } else if (action === "details") {
-      result = { details: await this.workspace.details(payload.key, payload.refresh === true ? client || await this.clientForRead() : null) };
+      const refresh = payload.refresh === true || (payload.refresh === "missing" && this.workspace.needsDetails(payload.key));
+      result = { details: await this.workspace.details(payload.key, refresh ? client || await this.clientForRead() : null) };
     } else if (action === "create-meta" || action === "attachment-content") {
       const read = (connection) => this.workspace.run(() => action === "create-meta"
         ? this.workspace.createContext(payload, connection)
@@ -209,6 +262,7 @@ export class JiraConnection {
     if (action === "tags-assign") { await this.workspace.assignTag(payload); return {}; }
     if (action === "create") return this.workspace.create(payload, client);
     if (action === "update") return this.workspace.update(payload.key, payload);
+    if (action === "schedule") return this.workspace.schedule(payload.key, payload);
     if (action === "undo-board-action") { await this.workspace.undoBoardAction(payload); return {}; }
     if (action === "delete") {
       if (payload.confirmDelete !== true) throw jiraError("Confirm deleting this task first.");

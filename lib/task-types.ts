@@ -1,3 +1,4 @@
+import type { TaskRecurrence } from "./task-recurrence.mjs";
 import type { TaskTag } from "./task-tags";
 import type { TodaySection } from "./board-tasks";
 
@@ -27,6 +28,14 @@ export type Task = {
   parentKey: string | null;
   dueDate: string | null;
   scheduledFor?: string | null;
+  scheduledTime?: string | null;
+  durationMinutes?: number | null;
+  recurrence?: TaskRecurrence | null;
+  recurrenceAnchor?: string | null;
+  recurrenceCurrent?: string | null;
+  recurrenceExcludedDates?: string[];
+  recurrenceEnd?: string | null;
+  recurrenceReadyAt?: number | null;
   todaySection: TodaySection | null;
   completionPercent: number;
   labels: string[];
@@ -65,4 +74,4 @@ export type JiraEditorContext = {
 export type JiraColumn = { id: string; name: string; done: boolean; statuses: Array<{ id: string; name: string; category?: string }> };
 export type SyncEntry = { id: string; key: string; type: string; label: string; title: string; status: string; error: string; createdAt: string; conflicts: Array<{ field: string; local: string; remote: string }> };
 export type SyncQueue = { pending: number; attention: number; revision: number; lastSyncedAt: string | null; entries: SyncEntry[] };
-export type JiraSession = { connectionError?: string | null; account?: string | null; connected: boolean; availableOffline?: boolean; paused?: boolean; syncing?: boolean; phase: string; message: string; hasCredential?: boolean; credentialSource?: string; accountId?: string; editorSchemas?: Record<string, JiraField[]>; queue?: SyncQueue; metadata?: { areaCatalog?: { fieldId: string | null }; boardName?: string; projects?: Array<{ id: string; key: string; name: string }>; columns?: JiraColumn[]; priorities?: Array<{ id: string; name: string }> } };
+export type JiraSession = { connectionError?: string | null; account?: string | null; connected: boolean; availableOffline?: boolean; paused?: boolean; syncMode?: "normal" | "local" | "held"; syncing?: boolean; phase: string; message: string; hasCredential?: boolean; credentialSource?: string; accountId?: string; editorSchemas?: Record<string, JiraField[]>; queue?: SyncQueue; metadata?: { areaCatalog?: { fieldId: string | null }; boardName?: string; projects?: Array<{ id: string; key: string; name: string }>; columns?: JiraColumn[]; priorities?: Array<{ id: string; name: string }> } };

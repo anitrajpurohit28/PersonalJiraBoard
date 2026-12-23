@@ -1,4 +1,7 @@
-import { initializeJiraAreas } from "../../../../lib/jira-area-sync";
+import { readBoardSnapshot } from "../../../../db/board-snapshot";
+import { ensureTaskSchema } from "../../../../db/tasks";
+import { collectUnmigratedJiraSchedules } from "../../../../db/jira-sync";
+import { areaSyncInfo, initializeJiraAreas } from "../../../../lib/jira-area-sync";
 import { initializeJiraTags } from "../../../../lib/jira-tag-sync";
 import { requestJiraHelper } from "../../../../lib/jira-helper";
 import { cacheJiraResult } from "../../../../lib/jira-result";
@@ -8,11 +11,16 @@ export async function POST(request: Request) {
   try {
     assertLocalMutation(request);
     const options = await request.json().catch(() => ({}));
-    const payload = await requestJiraHelper("issues", "POST", { refresh: options.refresh === true, retryPending: options.retryPending === true });
+    const refresh = options.refresh === true;
+    const schedules = refresh ? await collectUnmigratedJiraSchedules() : [];
+    const payload = await requestJiraHelper("issues", "POST", {
+      refresh, retryPending: options.retryPending === true, ...(schedules.length ? { schedules } : {}),
+    });
     if (!Array.isArray(payload.issues)) throw new Error("Jira returned an incomplete result.");
     const result = await cacheJiraResult(payload);
     if (payload.tagsMigrated !== true) await initializeJiraTags();
-    if (payload.areasMigrated !== true) await initializeJiraAreas();
-    return Response.json({ ...result, connected: payload.connected, connectionError: payload.connectionError, message: payload.message, queue: payload.queue });
+    const areaSync = payload.areasMigrated === true ? areaSyncInfo(payload) : (await initializeJiraAreas()).sync;
+    const board = options.includeBoard === true ? await readBoardSnapshot(await ensureTaskSchema(), areaSync) : undefined;
+    return Response.json({ ...result, board, connected: payload.connected, connectionError: payload.connectionError, message: payload.message, queue: payload.queue });
   } catch (error) { return errorResponse(error, "Unable to sync Jira."); }
 }
