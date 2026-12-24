@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseNaturalTaskSchedule } from "../lib/natural-task-schedule.ts";
+import { parseNaturalTaskSchedule, parseNaturalTaskTitle } from "../lib/natural-task-schedule.ts";
 
 const now = new Date(2026, 11, 22, 17, 30); // Tuesday, local time in every test environment.
 function parse(title) {
@@ -54,4 +54,47 @@ test("natural task schedules leave descriptive, invalid and ambiguous input unch
     "File taxes Feb 30 at 8am", "Review 2026-02-29", "Write 12/3", "Email in 0 hours", "Review every 0 weeks"]) {
     assert.equal(parse(title), null, title);
   }
+});
+
+test("task titles capture reminders, due dates and Areas together in any order", () => {
+  const areas = [{ id: "learn", name: "Learn" }, { id: "customer-work", name: "Customer Work" }];
+  const first = parseNaturalTaskTitle("test task ABC reminder 9pm today,  due date 9pm tomorrow, area Learn", { now, areas });
+  assert.equal(first.title, "test task ABC");
+  assert.deepEqual([first.reminder.day, first.reminder.time], ["2026-12-22", "21:00"]);
+  assert.deepEqual([first.deadline.day, first.deadline.time], ["2026-12-23", "21:00"]);
+  assert.equal(first.area.id, "learn");
+  assert.equal(first.schedule, undefined);
+
+  const reordered = parseNaturalTaskTitle("Send paperwork, area: CUSTOMER   work, due date Friday, reminder noon tomorrow", { now, areas });
+  assert.equal(reordered.title, "Send paperwork");
+  assert.equal(reordered.area.id, "customer-work");
+  assert.equal(reordered.deadline.day, "2026-12-25");
+  assert.equal(reordered.reminder.time, "12:00");
+});
+
+test("task titles preserve regular recurrence and leave unavailable Areas in the text", () => {
+  const areas = [{ id: "disabled", name: "Archive", disabled: true }, { id: "learn", name: "Learn" }];
+  const match = parseNaturalTaskTitle("Read updates every Monday, Wednesday at 4pm, area Learn", { now, areas });
+  assert.equal(match.title, "Read updates");
+  assert.deepEqual(match.schedule.recurrence, { frequency: "weekly", interval: 1, weekdays: [1, 3] });
+  assert.equal(match.area.id, "learn");
+  assert.equal(parseNaturalTaskTitle("Review work area Unknown", { now, areas }), null);
+  assert.equal(parseNaturalTaskTitle("Review work, area Archive", { now, areas }), null);
+});
+
+test("task titles assign an Area and priority from the same phrase", () => {
+  const areas = [{ id: "learn", name: "Learn" }, { id: "customer-work", name: "Customer Work" }];
+  const task = parseNaturalTaskTitle("test task2 in learn area high priority", { now, areas });
+  assert.equal(task.title, "test task2");
+  assert.equal(task.priority, "High");
+  assert.equal(task.area.id, "learn");
+
+  const combined = parseNaturalTaskTitle("Send form, priority: medium, in Customer Work area, reminder tomorrow at 9am", { now, areas });
+  assert.equal(combined.title, "Send form");
+  assert.equal(combined.priority, "Medium");
+  assert.equal(combined.area.id, "customer-work");
+  assert.deepEqual([combined.reminder.day, combined.reminder.time], ["2026-12-23", "09:00"]);
+
+  assert.equal(parseNaturalTaskTitle("Send form low priority", { now, priorities: ["Medium", "High"] }), null);
+  assert.equal(parseNaturalTaskTitle("Talk about high priority projects", { now, areas }), null);
 });

@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Task } from "../../lib/task-types";
 import { requestJson } from "./api";
+import { GoogleCalendarSetup, googleCalendarUrl } from "./GoogleCalendarSetup";
 import { TaskModal } from "./TaskModal";
 
 type GoogleEvent = { id: string; title: string; start: string; end: string; allDay: boolean; url?: string };
@@ -161,6 +162,7 @@ export function useGoogleCalendar(visible: boolean, range: CalendarRange | null,
     events, connected, canMirror: Boolean(status?.canMirror), mirrorEnabled, mirrorPending: mirrorEnabled && Boolean(status?.mirrorPending),
     error: error || status?.message || mirrorError || eventError,
     busy, mirrorBusy: mirrorEnabled && mirrorBusy, importCredentials, setMirroring, disconnect,
+    clearError: () => setError(""),
     refreshEvents: () => setEventRevision((value) => value + 1), syncTasks: () => setMirrorRevision((value) => value + 1),
   };
 }
@@ -168,61 +170,51 @@ export function useGoogleCalendar(visible: boolean, range: CalendarRange | null,
 export function GoogleCalendarControl({ calendar }: { calendar: ReturnType<typeof useGoogleCalendar> }) {
   const [open, setOpen] = useState(false);
   const [replacing, setReplacing] = useState(false);
-  const [file, setFile] = useState<File | null>(null);
-  const [calendarId, setCalendarId] = useState("");
+  const [showVerification, setShowVerification] = useState(false);
+  function cancelReplacement() {
+    setReplacing(false);
+    calendar.clearError();
+  }
   function close() {
     setOpen(false);
-    setReplacing(false);
-    setFile(null);
-    setCalendarId("");
+    cancelReplacement();
+    setShowVerification(false);
   }
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (file && await calendar.importCredentials(file, calendarId)) {
+  async function importSetup(file: File, calendarId: string) {
+    if (await calendar.importCredentials(file, calendarId)) {
       setReplacing(false);
-      setFile(null);
-      setCalendarId("");
+      setShowVerification(true);
     }
   }
   return <>
     <button type="button" onClick={() => setOpen(true)}>Google Calendar{calendar.connected ? " · Connected" : ""}</button>
     {open ? <TaskModal title="Google Calendar" onClose={close} busy={calendar.busy} compact>
       {calendar.error ? <p className="notice error" role="alert">{calendar.error}</p> : null}
-      {!calendar.connected || replacing ? <form className="google-calendar-setup" onSubmit={submit}>
-        <p>Import a Google service account key for a calendar shared with it, or an already-authorized user credentials file.</p>
-        <label>Google credentials JSON<input type="file" accept=".json,application/json" required disabled={calendar.busy}
-          onChange={(event) => setFile(event.target.files?.[0] || null)} /></label>
-        <label>Calendar ID for a service account
-          <input type="text" value={calendarId} maxLength={254} autoComplete="off" disabled={calendar.busy}
-            placeholder="Google Calendar → Settings → Integrate calendar" onChange={(event) => setCalendarId(event.target.value)} />
-        </label>
-        <details>
-          <summary>Set up a shared calendar</summary>
-          <ol>
-            <li>Enable the Calendar API in Google Cloud and download a service account JSON key.</li>
-            <li>Create a separate Google calendar and share it with the service account’s email. Give it permission to make changes to events.</li>
-            <li>Copy the Calendar ID from <strong>Integrate calendar</strong>. Leave this field blank if the ID is already in the file.</li>
-          </ol>
-        </details>
-        <button type="submit" className="primary" disabled={calendar.busy || !file}>{calendar.busy ? "Connecting…" : "Import and sync"}</button>
-      </form> : <section className="google-mirror" aria-label="Google Calendar task sync">
-        <h3>Sync scheduled tasks</h3>
-        <p className="muted">Task titles and schedules sync to the connected Google task calendar. Moves and clears update events automatically.</p>
-        {calendar.mirrorEnabled ? <p role="status">{calendar.mirrorBusy ? "Syncing scheduled tasks…" : calendar.mirrorPending ? "Task changes are waiting to sync." : "Task sync is on."}</p> : null}
-        {!calendar.canMirror ? <p className="muted">Replace the read-only credentials to turn on task sync.</p> : null}
-        <div className="item-actions google-mirror-actions">
-          {calendar.canMirror ? <button type="button" className={calendar.mirrorEnabled ? undefined : "primary"} disabled={calendar.busy}
-            onClick={() => void calendar.setMirroring(!calendar.mirrorEnabled)}>{calendar.mirrorEnabled ? "Turn off task sync" : "Turn on task sync"}</button> : null}
-          {calendar.mirrorEnabled ? <button type="button" disabled={calendar.busy || calendar.mirrorBusy}
-            onClick={calendar.syncTasks}>Sync tasks now</button> : null}
-        </div>
-      </section>}
-      <div className="form-actions google-mirror-actions">
-        {calendar.connected && !replacing ? <button type="button" disabled={calendar.busy} onClick={() => setReplacing(true)}>Replace credentials</button> : null}
-        {calendar.connected && !replacing ? <button type="button" disabled={calendar.busy} onClick={() => void calendar.disconnect()}>Disconnect</button> : null}
-        {calendar.connected && !replacing ? <button type="button" disabled={calendar.busy} onClick={calendar.refreshEvents}>Refresh events</button> : null}
-        <button type="button" disabled={calendar.busy} onClick={close}>Done</button>
-      </div>
+      {!calendar.connected || replacing
+        ? <GoogleCalendarSetup busy={calendar.busy} replacing={replacing} onImport={importSetup}
+          onCancelReplacement={cancelReplacement} />
+        : <>
+          <section className="google-mirror" aria-label="Google Calendar task sync">
+            <h3>Sync scheduled tasks</h3>
+            <p className="muted">Task titles and schedules sync to the connected Google task calendar. Moves and clears update events automatically.</p>
+            {calendar.mirrorEnabled ? <p role="status">{calendar.mirrorBusy ? "Syncing scheduled tasks…" : calendar.mirrorPending ? "Task changes are waiting to sync." : "Task sync is on."}</p> : null}
+            {showVerification ? <p>Schedule a test task in this board and look for it on your selected calendar.
+              {" "}<a href={googleCalendarUrl} target="_blank" rel="noreferrer">Open Google Calendar</a></p> : null}
+            {!calendar.canMirror ? <p className="muted">Replace the read-only credentials to turn on task sync.</p> : null}
+            <div className="item-actions google-mirror-actions">
+              {calendar.canMirror ? <button type="button" className={calendar.mirrorEnabled ? undefined : "primary"} disabled={calendar.busy}
+                onClick={() => void calendar.setMirroring(!calendar.mirrorEnabled)}>{calendar.mirrorEnabled ? "Turn off task sync" : "Turn on task sync"}</button> : null}
+              {calendar.mirrorEnabled ? <button type="button" disabled={calendar.busy || calendar.mirrorBusy}
+                onClick={calendar.syncTasks}>Sync tasks now</button> : null}
+            </div>
+          </section>
+          <div className="form-actions google-mirror-actions">
+            <button type="button" disabled={calendar.busy} onClick={() => setReplacing(true)}>Replace credentials</button>
+            <button type="button" disabled={calendar.busy} onClick={() => { setShowVerification(false); void calendar.disconnect(); }}>Disconnect</button>
+            <button type="button" disabled={calendar.busy} onClick={calendar.refreshEvents}>Refresh events</button>
+            <button type="button" disabled={calendar.busy} onClick={close}>Done</button>
+          </div>
+        </>}
     </TaskModal> : null}
   </>;
 }

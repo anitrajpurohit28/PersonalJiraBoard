@@ -66,6 +66,16 @@
 .google-mirror h3 { margin: 0 0 5px; font-size: 14px; }
 .google-mirror p { margin: 5px 0 9px; }
 .google-mirror-actions { flex-wrap: wrap; }
-.google-calendar-setup > button { margin-top: 12px; }
-.google-calendar-setup summary { cursor: pointer; }
-.google-calendar-setup li + li { margin-top: 5px; }
+.task-modal.task-modal-compact:has(.google-calendar-setup) { width: min(600px, calc(100vw - 32px)); }
+.google-setup-progress { margin: 0 0 4px; font-size: 12px; }
+.google-calendar-setup h3 { margin: 0 0 12px; font-size: 17px; }
+.google-setup-link { display: inline-block; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--field); font-size: 13px; font-weight: 600; }
+.google-setup-link:hover { background: var(--hover); }
+.google-setup-directions, .google-calendar-setup form p { font-size: 13px; line-height: 1.55; }
+.google-setup-directions ol { margin: 12px 0; padding-inline-start: 22px; }
+.google-setup-directions li + li { margin-top: 8px; }
+.google-setup-directions code { overflow-wrap: anywhere; }
+.google-setup-directions p { margin: 8px 0 0; }
+.google-setup-note { margin: -6px 0 0; }
+.google-setup-actions, .google-setup-secondary { flex-wrap: wrap; }
+.google-setup-secondary { justify-content: flex-end; }

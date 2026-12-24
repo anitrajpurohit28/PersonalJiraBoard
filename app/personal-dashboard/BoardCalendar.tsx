@@ -12,7 +12,6 @@ type BoardCalendarProps = {
   tasks: readonly Task[];
   dropTasks?: readonly Task[];
   today: string;
-  initialView?: CalendarView;
   disabled?: boolean;
   events?: readonly CalendarEvent[];
   onOpenTask: (id: number, occurrenceDay?: string) => void;
@@ -24,7 +23,7 @@ type BoardCalendarProps = {
 };
 
 const views: Array<{ id: CalendarView; label: string }> = [
-  { id: "month", label: "Month" }, { id: "week", label: "Week" }, { id: "three-days", label: "3 days" }, { id: "today", label: "Today" },
+  { id: "today", label: "Today" }, { id: "three-days", label: "3 days" }, { id: "week", label: "Week" }, { id: "month", label: "Month" },
 ];
 const noEvents: readonly CalendarEvent[] = [];
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
@@ -89,10 +88,10 @@ function CalendarEntry({ item, disabled, canDrag, onOpenTask, onCompleteTask, on
 }
 
 export function BoardCalendar({
-  tasks, dropTasks = tasks, today, initialView = "month", disabled = false, events = noEvents, onOpenTask, onCreateTask, onScheduleTask, onCompleteTask, onRangeChange, calendarConnection,
+  tasks, dropTasks = tasks, today, disabled = false, events = noEvents, onOpenTask, onCreateTask, onScheduleTask, onCompleteTask, onRangeChange, calendarConnection,
 }: BoardCalendarProps) {
   const [date, setDate] = useState(today);
-  const [view, setView] = useState<CalendarView>(initialView);
+  const [view, setView] = useState<CalendarView>("today");
   const [includeCompleted, setIncludeCompleted] = useState(false);
   const [dropTarget, setDropTarget] = useState<{ day: string; minute: number | null } | null>(null);
   const timeline = useRef<HTMLDivElement>(null);

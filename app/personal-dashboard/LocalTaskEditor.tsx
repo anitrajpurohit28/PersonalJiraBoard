@@ -40,10 +40,8 @@ type LocalTaskEditorProps = {
   undoMessage?: string;
   onUndo: UndoAction;
   areas: Area[];
-  onManageAreas: () => void;
   onSetArea: (id: string | null) => void;
   tags: TaskTag[];
-  onManageTags: () => void;
   tagShortcutsEnabled: boolean;
   tagging: boolean;
   onSetTag: (id: string, assigned: boolean) => void;
@@ -51,7 +49,7 @@ type LocalTaskEditorProps = {
 
 export function LocalTaskEditor({
   task, occurrenceLabel, busy, position, onTogglePosition, onClose, onSave, onDelete, undoMessage, onUndo,
-  areas, onManageAreas, onSetArea, tags, onManageTags, tagShortcutsEnabled, tagging, onSetTag,
+  areas, onSetArea, tags, tagShortcutsEnabled, tagging, onSetTag,
 }: LocalTaskEditorProps) {
   const [name, setName] = useState(task.title);
   const [priority, setPriority] = useState<Priority>(task.priority);
@@ -117,9 +115,18 @@ export function LocalTaskEditor({
     {occurrenceLabel ? <p className="jira-context">Selected occurrence · {occurrenceLabel}</p> : null}
     {undoMessage ? <UndoNotice message={undoMessage} busy={busy || closing} onUndo={undoWhileEditing} /> : null}
     <form ref={form} id={formId} onSubmit={submit}>
-      <fieldset disabled={fieldsBusy}>
+      <div className="task-overview">
         <TaskProgressSlider value={completionPercent} onCommit={setCompletionPercent} disabled={closing || fieldsBusy} />
+        <TaskArea areas={areas} value={task.areaId} disabled={busy} onChange={onSetArea} />
+      </div>
+      <fieldset disabled={fieldsBusy}>
         <label>Title<input autoFocus required maxLength={300} value={name} onChange={(event) => setName(event.target.value)} /></label>
+      </fieldset>
+      {tags.length ? <div className="standalone-task-tags">
+        <TaskTags tags={tags} selected={(task.tags || []).map((tag) => tag.id)}
+          shortcutsEnabled={tagShortcutsEnabled} disabled={tagging} onChange={onSetTag} />
+      </div> : null}
+      <fieldset disabled={fieldsBusy}>
         <WorkflowButtons options={[...COLUMNS.map((column) => ({ id: column.id, name: column.label })), { id: "done", name: "Done" }]}
           value={status} disabled={busy} onChange={(value) => { setStatus(value as Status); if (value === "done") setNotifyAt(""); }} />
         <ChoiceButtons label="Priority" order={uiSettings.priorityOrder} value={String(priority === 1 ? 2 : priority)} disabled={busy}
@@ -128,9 +135,6 @@ export function LocalTaskEditor({
         <ReminderField value={status === "done" ? "" : notifyAt} onChange={setNotifyAt}
           fired={Boolean(task.notifyFired && task.notifyAt && localDateTime(task.notifyAt) === notifyAt)} disabled={busy || status === "done"} />
       </fieldset>
-      <TaskArea areas={areas} value={task.areaId} disabled={busy} onChange={onSetArea} onManage={onManageAreas} />
-      <TaskTags tags={tags} selected={(task.tags || []).map((tag) => tag.id)} onManage={onManageTags}
-        shortcutsEnabled={tagShortcutsEnabled} disabled={tagging} onChange={onSetTag} />
     </form>
     <div className="form-actions">
       <span className={`save-status save-${autosave.state}`} role="status">{saveMessage}</span>

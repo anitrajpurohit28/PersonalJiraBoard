@@ -1,3 +1,4 @@
+import type { TaskArea } from "./task-areas";
 import type { TaskRecurrence } from "./task-recurrence.mjs";
 
 type ScheduleMatch = {
@@ -30,8 +31,9 @@ const patterns = [
 ];
 const reminderPrefix = /^\s*(?:remind\s+me\s+to\s+|reminder\s*:\s*)/i;
 const reminderMarker = String.raw`(?<reminder>remind\s+me|reminder)(?:\s*:\s*|\s+)(?:on\s+)?`;
-const suffix = new RegExp(String.raw`\s+(?<phrase>(?:(?<indicator>due|on|by)\s+|${reminderMarker})?(?:${patterns.join("|")}))\s*$`, "i");
+const suffix = new RegExp(String.raw`\s+(?<phrase>(?:(?<indicator>due(?:\s+date)?|on|by)(?:\s*:\s*|\s+)|${reminderMarker})?(?:${patterns.join("|")}))\s*$`, "i");
 
+const trimTitleTail = (title: string) => title.trim().replace(/[,;]\s*$/, "").trim();
 const pad = (value: number) => String(value).padStart(2, "0");
 const dayKey = (value: Date) => `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
 const timeKey = (value: Date) => `${pad(value.getHours())}:${pad(value.getMinutes())}`;
@@ -113,11 +115,11 @@ export function parseNaturalTaskSchedule(title: string, now = new Date(), defaul
   const text = prefix ? title.slice(prefix[0].length) : title;
   const found = suffix.exec(text);
   if (!found?.groups || found.index === 0) return null;
-  const cleaned = text.slice(0, found.index).trim().replace(/[,;]\s*$/, "").trim();
+  const cleaned = trimTitleTail(text.slice(0, found.index));
   if (!cleaned) return null;
   const { phrase, indicator, reminder, repeat, anchor, repeatTime, offset, date, datedTime, leadingTime, trailingDate, time: clock } = found.groups;
   const marker = indicator?.toLowerCase();
-  const kind = prefix || reminder ? "reminder" : marker === "due" || marker === "by" ? "deadline" : "schedule";
+  const kind = prefix || reminder ? "reminder" : marker?.startsWith("due") || marker === "by" ? "deadline" : "schedule";
   const today = dayAtNoon(now);
   let day = today, time: string | null = null;
   let recurrence: TaskRecurrence | null = null;
@@ -158,4 +160,66 @@ export function parseNaturalTaskSchedule(title: string, now = new Date(), defaul
 
   if (kind === "reminder" && (!time || recurrence)) return null;
   return { title: cleaned, phrase, day: dayKey(day), time, kind, recurrence };
+}
+
+type TaskTitleOptions = {
+  now?: Date;
+  defaultDay?: string;
+  areas?: readonly TaskArea[];
+  priorities?: readonly string[];
+};
+type TaskTitleMatch = Partial<Record<ScheduleMatch["kind"], ScheduleMatch>> & {
+  title: string;
+  area?: TaskArea;
+  priority?: string;
+};
+
+const areaNameKey = (name: string) => name.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+
+function areaSuffix(title: string, areas: readonly TaskArea[]) {
+  const markers = [...title.matchAll(/(?:\s+|[,;]\s*)(?:(in)\s+|area(?:\s*:\s*|\s+))/gi)];
+  for (const marker of markers.reverse()) {
+    const suffix = title.slice(marker.index + marker[0].length).trim();
+    const areaName = marker[1] ? /^(.+?)\s+area$/i.exec(suffix)?.[1] : suffix;
+    if (!areaName) continue;
+    const name = areaNameKey(areaName);
+    const area = areas.find((entry) => !entry.disabled && areaNameKey(entry.name) === name);
+    const cleaned = trimTitleTail(title.slice(0, marker.index));
+    if (area && cleaned) return { area, title: cleaned };
+  }
+  return null;
+}
+
+const prioritySuffix = /(?:\s+|[,;]\s*)(?:(high|medium|low)\s+priority|priority(?:\s*:\s*|\s+)(high|medium|low))\s*$/i;
+const standardPriorities = ["High", "Medium", "Low"];
+
+// Read trailing clauses individually so each recognized field can be set together.
+export function parseNaturalTaskTitle(title: string, {
+  now = new Date(), defaultDay, areas = [], priorities = standardPriorities,
+}: TaskTitleOptions = {}): TaskTitleMatch | null {
+  const result: TaskTitleMatch = { title };
+  while (true) {
+    const priorityMatch = result.priority ? null : prioritySuffix.exec(result.title);
+    if (priorityMatch) {
+      const level = (priorityMatch[1] || priorityMatch[2]).toLowerCase();
+      const priority = priorities.find((entry) => entry.toLowerCase() === level);
+      const cleaned = trimTitleTail(result.title.slice(0, priorityMatch.index));
+      if (priority && cleaned) {
+        result.priority = priority;
+        result.title = cleaned;
+        continue;
+      }
+    }
+    const area = result.area ? null : areaSuffix(result.title, areas);
+    if (area) {
+      result.area = area.area;
+      result.title = area.title;
+      continue;
+    }
+    const timing = parseNaturalTaskSchedule(result.title, now, defaultDay);
+    if (!timing || result[timing.kind]) break;
+    result[timing.kind] = timing;
+    result.title = timing.title;
+  }
+  return result.title === title ? null : result;
 }

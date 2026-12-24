@@ -1,5 +1,5 @@
 "use client";
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { parseDescriptionDocument, placeDescriptionFiles, descriptionEditingBlocks, writeDescriptionDocument, insertDescriptionBlocks, toggleDescriptionCheck, removeDescriptionFiles, descriptionDeleteDirection, adjacentDescriptionFile } from "../../lib/description-document.mjs";
 import { readChecklistLine } from "../../lib/description-checklist.mjs";
 import { localFileUrl } from "../../lib/local-file-references.mjs";
@@ -15,7 +15,7 @@ type Block=TextBlock|CheckBlock|FileBlock;
 type Selection={id:string;start?:number;end?:number;beforeId?:string|null};
 const textBlock=(text=""):TextBlock=>({id:crypto.randomUUID(),type:"text",text});
 const checkBlock=(text="",done=false):CheckBlock=>({id:crypto.randomUUID(),type:"check",text,done});
-export function DescriptionField({label,value,onChange,required,disabled}:{label:string;value:string;onChange:(value:string)=>void;required:boolean;disabled:boolean}) {
+export function DescriptionField({label,value,onChange,required,disabled,headerActions}:{label:string;value:string;onChange:(value:string)=>void;required:boolean;disabled:boolean;headerActions?:ReactNode}) {
   const [model,setModel]=useState(()=>({value,blocks:parseDescriptionDocument(value) as Block[]})),[error,setError]=useState("");
   const latest=useRef(model),selection=useRef<Selection|null>(null),pending=useRef<{id:string;position?:number}|null>(null),inputs=useRef(new Map<string,HTMLTextAreaElement|HTMLInputElement>());
   const labelId=useId();
@@ -106,7 +106,10 @@ export function DescriptionField({label,value,onChange,required,disabled}:{label
     change(blocks,false,false);
   }
   return <section className="description-unified" aria-labelledby={labelId}>
-    <span id={labelId} className="description-label">{label}</span>
+    <div className="description-heading">
+      <span id={labelId} className="description-label">{label}</span>
+      {headerActions}
+    </div>
     <ResizableSection label={label}>
       <FileDropZone label="Description file drop" disabled={disabled} onFiles={attach}>
         <div ref={fileRootRef} tabIndex={-1} className="description-document" onKeyDown={descriptionKey}>

@@ -181,13 +181,16 @@ button.jira-task-link:hover { background: transparent; text-decoration: underlin
 .quick-task-schedule summary { cursor: pointer; }
 .modal-content .task-schedule-fields, .task-schedule-section { margin-top: 12px; }
 .task-schedule-fields + .task-repeat { margin-top: 8px; }
-.task-schedule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.task-schedule-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 14px; }
+.task-modal-compact .task-schedule-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .modal-content .task-schedule-grid label { margin-bottom: 6px; }
 .task-schedule-control { display: flex; align-items: center; min-width: 0; border: 1px solid var(--border); border-radius: 7px; }
 .task-schedule-control :is(input, select) { flex: 1; min-width: 0; width: auto; border: 0; background: transparent; }
 .task-schedule-control > button { flex-shrink: 0; margin-inline-end: 4px; padding: 4px 7px; border-color: transparent; background: transparent; }
 .task-schedule-control > button:hover:not(:disabled) { background: var(--hover); }
-@media (max-width: 470px) { .task-schedule-grid { grid-template-columns: 1fr; } }
+@media (max-width: 600px) {
+  .task-schedule-grid, .task-modal-compact .task-schedule-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .task-repeat { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
 .modal-content .task-repeat label { margin-bottom: 0; }
 .task-repeat > :is([role=group], small) { grid-column: 1 / -1; }
@@ -202,6 +205,11 @@ button.jira-task-link:hover { background: transparent; text-decoration: underlin
 .modal-content fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
 .modal-content label { display: flex; flex-direction: column; gap: 7px; margin-bottom: 16px; font-size: 12px; font-weight: 550; color: var(--muted); }
 .modal-content input, .modal-content select, .modal-content textarea { width: 100%; }
+.task-overview {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start; gap: 14px; margin-bottom: 16px;
+}
+.task-overview > .task-completion-control { margin-bottom: 0; }
 .task-completion-control { max-width: 360px; margin-bottom: 14px; font-variant-numeric: tabular-nums; }
 .task-completion-caption {
   display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
@@ -313,8 +321,18 @@ button.jira-task-link:hover { background: transparent; text-decoration: underlin
 .workflow-field > span { display: block; margin-bottom: 7px; font-size: 12px; font-weight: 550; color: var(--muted); }
 .status-switcher { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border: 1px solid var(--border); background: var(--hover); border-radius: 8px; }
 .status-switcher button { flex: 1 1 auto; padding: 8px 9px; border-color: transparent; background: transparent; font-size: 12px; }
-.task-due-section { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); }
-.task-due-section label { margin-bottom: 0; }
+.task-date-pair {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px 14px;
+  margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--divider);
+}
+.task-date-pair > .reminder-field { margin: 0; padding: 0; border: 0; }
+.task-date-pair > :only-child { grid-column: 1 / -1; }
+.modal-content .task-date-pair .date-field-label { margin-bottom: 6px; }
+.task-date-pair .reminder-picker-field { min-width: 0; }
+.task-date-pair .date-field-clear { flex-shrink: 0; }
+@media (max-width: 600px) {
+  .task-date-pair { grid-template-columns: minmax(0, 1fr); }
+}
 .delete-task-section { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border); }
 .delete-task-section button { width: 100%; background: var(--danger-bg); border-color: var(--danger-border); }
 .choice-field { min-width: 0; margin-bottom: 16px; }
@@ -395,12 +413,10 @@ button.tag-filter-reset:hover { background: var(--hover); color: var(--link); }
 .card-tags button { border-radius: 12px; padding: 3px 9px; font-size: 11px; }
 .card-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .card-tags button { color: var(--secondary); background: var(--chip-bg); border-color: var(--chip-border); padding: 2px 7px; font-size: 10px; }
-.task-tags-section { margin: 16px 0; padding-top: 12px; border-top: 1px solid var(--divider); }
-.task-tags-section h3, .new-tag-form h3 { margin: 0 0 10px; font-size: 13px; }
-.task-tags-section .section-heading h3 { margin-bottom: 0; }
-.task-tags-section .section-heading { margin-bottom: 10px; }
+.standalone-task-tags { margin: 12px 0 16px; }
+.new-tag-form h3 { margin: 0 0 10px; font-size: 13px; }
 .task-tag-options { display: flex; flex-wrap: wrap; gap: 6px; }
-.task-tag-options button { display: inline-flex; align-items: center; gap: 8px; border-radius: 14px; padding: 5px 10px; font-size: 12px; }
+.task-tag-options button { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; overflow-wrap: anywhere; border-radius: 14px; padding: 5px 10px; font-size: 12px; }
 .task-tag-options kbd { font: inherit; font-size: 10px; color: var(--muted); padding-left: 5px; border-left: 1px solid var(--border); }
 .tag-order-heading { margin-top: 18px; }
 .tag-order-heading h3 { margin: 0; font-size: 13px; }
@@ -423,7 +439,7 @@ button.tag-filter-reset:hover { background: var(--hover); color: var(--link); }
 .area-options button { display: inline-flex; align-items: center; gap: 4px; max-width: 160px; min-height: 30px; padding: 6px 11px; border: 1px solid transparent; background: transparent; border-radius: 7px; color: var(--secondary); font-size: 12px; transition: box-shadow .15s; }
 .area-options .area-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .area-options .area-count { flex: none; white-space: nowrap; }
-.area-options button:hover { color: var(--secondary); border-color: var(--border); background: var(--hover); }
+.area-options button:hover:not(:disabled) { color: var(--secondary); border-color: var(--border); background: var(--hover); }
 .area-options[data-all-areas] button { color: var(--muted); }
 button.area-manage { padding: 6px 9px; border-color: transparent; color: var(--secondary); background: transparent; white-space: nowrap; font-size: 11px; }
 button.area-manage:hover { border-color: var(--border); background: var(--surface); }
@@ -436,10 +452,9 @@ button.area-manage:hover { border-color: var(--border); background: var(--surfac
 .saved-area-row { padding: 10px 0; border-bottom: 1px solid var(--divider); }
 .new-area-form { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--divider); }
 .new-area-form h3 { margin: 0 0 12px; font-size: 13px; }
-.task-area-section { margin: 16px 0; padding-top: 12px; border-top: 1px solid var(--divider); }
-.task-area-section .section-heading { margin-bottom: 8px; }
-.task-area-section .section-heading label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; color: var(--secondary); font-size: 12px; font-weight: 550; }
-.task-area-section .section-heading button { padding: 5px 8px; font-size: 11px; }
+.task-area-section { justify-self: end; width: min(100%, 320px); min-width: 0; }
+.modal-content .task-area-section label { margin-bottom: 6px; }
+.task-area-section select { padding-block: 6px; }
 .task-area-section select { width: 100%; color: var(--secondary); background-color: var(--field); border-color: var(--border); }
 .task-area-section .muted { margin: 8px 0 0; font-size: 11px; }
 .bulk-area-move select { max-width: 190px; padding: 5px 8px; font-size: 11px; }
@@ -581,7 +596,6 @@ button.tag-filter-reset[aria-pressed=true],
 .checklist-item-content > input { width: 100%; border-color: transparent; background: transparent; padding: 7px 4px; }
 .checklist-done .checklist-item-content > input { text-decoration: line-through; color: var(--muted); }
 
-.description-heading { flex-wrap: wrap; }
 .checklist-done .draft-links a { text-decoration: line-through; color: var(--muted); }
 
 .app-updates { font-size: 14px; line-height: 1.6; }
@@ -608,7 +622,8 @@ button.tag-filter-reset[aria-pressed=true],
 .jira-upload-section { margin-top:16px; font-size:12px; color:var(--secondary); }
 .jira-upload-section summary { cursor:pointer; margin-bottom:10px; }
 
-.description-unified > .description-label { display:block; margin:0 0 8px; }
+.description-heading { display: flex; align-items: center; flex-wrap: wrap; column-gap: 18px; row-gap: 6px; margin-bottom: 8px; }
+.description-heading > .task-tag-options { min-width: 0; }
 .description-unified .resizable-section-content {
   overflow: auto;
   min-height: 92px;

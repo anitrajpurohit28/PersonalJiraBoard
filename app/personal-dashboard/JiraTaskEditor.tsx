@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useId, type FormEvent } from "react";
+import { Fragment, useEffect, useRef, useState, useId, type FormEvent, type ReactNode } from "react";
 import { settings } from "../../config/settings.mjs";
 import { uiSettings } from "../../config/ui-settings.mjs";
 import { adfText, descriptionText, CORE_JIRA_FIELDS, jiraPriorityButtons, inheritedPriority } from "../../lib/jira-fields.mjs";
@@ -8,7 +8,6 @@ import type { JiraField, JiraEditorContext, JiraSession, Task } from "../../lib/
 import { TaskModal, localDateTime } from "./TaskModal";
 import { requestJson } from "./api";
 import { JiraUploadedFiles } from "./JiraUploadedFiles";
-import { Fragment } from "react";
 import { JiraActivity, useJiraTaskActivity } from "./JiraActivity";
 import { WorkflowButtons } from "./WorkflowButtons";
 import { ChoiceButtons } from "./ChoiceButtons";
@@ -16,7 +15,7 @@ import { useTaskAutosave } from "./useTaskAutosave";
 import { TaskDateField } from "./TaskDateField";
 import { TaskScheduleField } from "./TaskScheduleField";
 import { TaskRepeatField } from "./TaskRepeatField";
-import { parseNaturalTaskSchedule } from "../../lib/natural-task-schedule";
+import { parseNaturalTaskTitle } from "../../lib/natural-task-schedule";
 import { defaultTaskDurationMinutes, type TaskSchedule } from "../../lib/task-schedule.mjs";
 import type { TaskRecurrence } from "../../lib/task-recurrence.mjs";
 import { ReminderField } from "./ReminderField";
@@ -60,8 +59,8 @@ function defaultValues(fields: JiraField[], parentPriority?: unknown) {
   return values;
 }
 
-export function JiraFieldInput({ field, value, onChange, accountId, disabled, currentAssignee, formId, autoFocus = false }: {
-  field: JiraField; value: unknown; onChange: (value: unknown) => void; accountId: string; disabled: boolean; currentAssignee?: string | null; formId?: string; autoFocus?: boolean;
+export function JiraFieldInput({ field, value, onChange, accountId, disabled, currentAssignee, formId, autoFocus = false, descriptionActions }: {
+  field: JiraField; value: unknown; onChange: (value: unknown) => void; accountId: string; disabled: boolean; currentAssignee?: string | null; formId?: string; autoFocus?: boolean; descriptionActions?: ReactNode;
 }) {
   if (["assignee", "reporter"].includes(field.fieldId)) return null;
   const required = field.required && !field.hasDefaultValue;
@@ -80,7 +79,7 @@ export function JiraFieldInput({ field, value, onChange, accountId, disabled, cu
       {!multiple ? <option value="">{field.hasDefaultValue ? "Jira default" : "Choose…"}</option> : null}{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
     </select></label>;
   }
-  if (field.fieldId === "description") return <DescriptionField label={label} value={String(value || "")} required={required} disabled={disabled} onChange={onChange} />;
+  if (field.fieldId === "description") return <DescriptionField label={label} value={String(value || "")} required={required} disabled={disabled} onChange={onChange} headerActions={descriptionActions} />;
   if (["description", "environment"].includes(field.fieldId) || field.schema.custom?.endsWith(":textarea")) return <LinkedTextField label={label} value={String(value || "")} required={required} disabled={disabled} onChange={onChange} />;
   if (field.schema.type === "boolean") return <label><input type="checkbox" checked={Boolean(value)} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /> {label}</label>;
   const isNumber = ["number", "integer"].includes(field.schema.type || "");
@@ -95,11 +94,11 @@ function scheduleLabel(day: string, time?: string | null) {
   return time ? `${dateLabel} · ${new Date(`${day}T${time}:00`).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : dateLabel;
 }
 
-export function JiraTaskEditor({ task, parentTask, tasks, session, busy, available, connected, serverError, onClose, onSave, onDelete, onAddSubtask, onRenameSubtask, onOpenTask, onChanged, position, onTogglePosition, tags, onManageTags, tagShortcutsEnabled, taggingId, onSetTaskTag, areas, defaultAreaId, onManageAreas, onSetArea, undoMessage, onUndo, initialSchedule, occurrenceLabel }: {
+export function JiraTaskEditor({ task, parentTask, tasks, session, busy, available, connected, serverError, onClose, onSave, onDelete, onAddSubtask, onRenameSubtask, onOpenTask, onChanged, position, onTogglePosition, tags, tagShortcutsEnabled, taggingId, onSetTaskTag, areas, defaultAreaId, onSetArea, undoMessage, onUndo, initialSchedule, occurrenceLabel }: {
   initialSchedule?: { day: string; time?: string };
   occurrenceLabel?: string;
-  areas: Area[]; defaultAreaId: string | null; onManageAreas: () => void; onSetArea: (task: Task, id: string | null) => void;
-  tags: TaskTag[]; onManageTags: () => void; tagShortcutsEnabled: boolean; taggingId: number | null; onSetTaskTag: (task: Task, id: string, assigned: boolean) => void;
+  areas: Area[]; defaultAreaId: string | null; onSetArea: (task: Task, id: string | null) => void;
+  tags: TaskTag[]; tagShortcutsEnabled: boolean; taggingId: number | null; onSetTaskTag: (task: Task, id: string, assigned: boolean) => void;
   task?: Task; parentTask?: Task; tasks: Task[]; session?: JiraSession | null; busy: boolean; available: boolean; connected: boolean; serverError: string; onClose: () => void;
   onSave: (payload: Record<string, unknown>) => Promise<boolean>; onDelete?: () => Promise<void>;
   onRenameSubtask?: (task: Task, title: string, baseSummary: string) => Promise<boolean>;
@@ -108,7 +107,7 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
 }) {
   // null follows the parent's labels until the user customizes this draft.
   const [newTagIds, setNewTagIds] = useState<string[] | null>(null);
-  const [newAreaId, setNewAreaId] = useState<string | null>(parentTask?.areaId || defaultAreaId);
+  const [areaChoice, setAreaChoice] = useState<string | null>();
   const [fullCreate, setFullCreate] = useState(false);
   const quickAdd = !task && !parentTask && !fullCreate;
   const [cached] = useState(() => cachedTaskEditor(task, session));
@@ -118,7 +117,7 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
   const [values, setValues] = useState<Record<string, unknown>>(() => Object.fromEntries((cached?.fields || []).filter((field) => CORE.includes(field.fieldId)).map((field) => [field.fieldId, initialValue(field, cached?.issue?.fields[field.fieldId])])));
   const initial = useRef<Record<string, unknown>>(values);
   const rawInitial = useRef<Record<string, unknown>>(cached?.issue?.fields || {});
-  const priorityChosen = useRef(false);
+  const [priorityChosen, setPriorityChosen] = useState(false);
   const dirty = useRef(false), loadedSelection = useRef("");
   const requestId = useRef(crypto.randomUUID());
   const created = useRef(false);
@@ -221,28 +220,47 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
   const subtasks = task ? orderSubtasks(tasks.filter((child) => child.parentKey === task.jiraKey)) : [];
   const activeSubtasks = subtasks.filter((child) => !child.archived), completedSubtasks = subtasks.filter((child) => child.archived);
   const dueField = fields.find((field) => field.fieldId === "duedate");
+  const priorityField = fields.find((field) => field.fieldId === "priority");
+  const priorityOptions = jiraPriorityButtons(priorityField?.allowedValues || [], undefined).options;
   const title = String(values.summary || "");
-  const now = new Date();
-  const captured = !task && title !== ignoredTimingTitle ? parseNaturalTaskSchedule(title, now, initialSchedule?.day) : null;
-  const detectedReminder = captured?.kind === "reminder" ? captured : null;
-  const scheduleText = detectedReminder ? parseNaturalTaskSchedule(detectedReminder.title, now, initialSchedule?.day) : captured;
-  const detected = scheduleText?.kind === "reminder" ? null : scheduleText;
-  const cleanedTitle = detected?.title ?? detectedReminder?.title;
+  const detected = !task && title !== ignoredTimingTitle
+    ? parseNaturalTaskTitle(title, {
+      defaultDay: initialSchedule?.day, areas: isSubtask ? [] : areas,
+      priorities: priorityOptions.map((option) => option.name),
+    })
+    : null;
+  const cleanedTitle = detected?.title;
+  const titlePriority = priorityOptions.find((option) => option.name === detected?.priority);
+  const priorityId = priorityChosen ? undefined : titlePriority?.id;
+  const detectedReminder = detected?.reminder;
+  const detectedDeadline = dueField ? detected?.deadline : undefined;
+  const deadline = detected?.deadline;
+  // Jira stores a due day. Keep the supplied time in the schedule, unless the user gave a separate plan.
+  const detectedPlan = detected?.schedule ?? (deadline && (!dueField || deadline.time || deadline.recurrence) ? deadline : undefined);
   const notifyAt = reminderChoice ?? (detectedReminder ? `${detectedReminder.day}T${detectedReminder.time}` : "");
-  const detectedDeadline = detected?.kind === "deadline" && dueField;
-  const detectedPlan = detected && (!detectedDeadline || detected.time || detected.recurrence);
-  const detectedStartTime = detected?.time ?? originalSchedule.scheduledTime;
   const schedule = scheduleChoice ?? (detectedPlan ? {
-    scheduledFor: detected.day, scheduledTime: detectedStartTime,
+    scheduledFor: detectedPlan.day,
+    scheduledTime: detectedPlan.time ?? originalSchedule.scheduledTime,
     durationMinutes: originalSchedule.durationMinutes,
   } : originalSchedule);
-  const recurrence = recurrenceChoice === undefined ? (detected?.recurrence ?? originalRecurrence) : recurrenceChoice;
-  const dueDate = detectedDeadline && !deadlineEdited ? detected.day : values.duedate;
+  const recurrence = recurrenceChoice === undefined ? (detectedPlan?.recurrence ?? originalRecurrence) : recurrenceChoice;
+  const dueDate = detectedDeadline && !deadlineEdited ? detectedDeadline.day : values.duedate;
+  const newAreaId = isSubtask ? creationParent?.areaId ?? null
+    : areaChoice === undefined ? detected?.area?.id ?? defaultAreaId : areaChoice;
 
   function draft() {
     if (loading || created.current) return null;
-    const normalized = normalizeValues({ ...values, ...(cleanedTitle ? { summary: cleanedTitle } : {}), ...(dueDate !== undefined ? { duedate: dueDate } : {}) }, context?.fields || []);
-    const fieldsToSave = quickAdd ? { summary: String(normalized.summary || "").trim(), ...(detectedDeadline ? { duedate: dueDate } : {}) } : Object.fromEntries(Object.entries(normalized).filter(([key, value]) => !HIDDEN.includes(key) && key !== session?.metadata?.areaCatalog?.fieldId && (key !== "parent" || isSubtask) && (!task || JSON.stringify(value) !== JSON.stringify(initial.current[key]))));
+    const normalized = normalizeValues({
+      ...values,
+      ...(cleanedTitle ? { summary: cleanedTitle } : {}),
+      ...(dueDate !== undefined ? { duedate: dueDate } : {}),
+      ...(priorityId ? { priority: priorityId } : {}),
+    }, context?.fields || []);
+    const fieldsToSave = quickAdd ? {
+      summary: String(normalized.summary || "").trim(),
+      ...(detectedDeadline ? { duedate: dueDate } : {}),
+      ...(priorityId ? { priority: priorityId } : {}),
+    } : Object.fromEntries(Object.entries(normalized).filter(([key, value]) => !HIDDEN.includes(key) && key !== session?.metadata?.areaCatalog?.fieldId && (key !== "parent" || isSubtask) && (!task || JSON.stringify(value) !== JSON.stringify(initial.current[key]))));
     const targetStatusId = target && target !== String((rawInitial.current.status as { id?: string })?.id || task?.jiraStatusId) ? target : undefined;
     const reminderFields = notifyAt !== reminderInitial.current || !task ? { notifyAt: notifyAt ? new Date(notifyAt).toISOString() : null } : {};
     const renames = tasks.filter((child) => child.parentKey === task?.jiraKey && subtaskTitles[child.id] !== undefined && subtaskTitles[child.id].trim() !== subtaskInitial.current[child.id])
@@ -284,7 +302,7 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
     if (!form.current?.checkValidity() || (!task && (!context || !available || loadError || (children.length > 0 && !childContext)))) {
       setValidationError("Complete the required fields to save your changes."); return false;
     }
-    const quickFields = detectedDeadline ? ["summary", "duedate"] : ["summary"];
+    const quickFields = ["summary", ...(detectedDeadline ? ["duedate"] : []), ...(priorityId ? ["priority"] : [])];
     const required = [...fields, ...requiredTransitionFields].find((field) => field.required && !field.hasDefaultValue && !HIDDEN.includes(field.fieldId) &&
       ((quickAdd && !quickFields.includes(field.fieldId)) || !(field.fieldId in transitionFields ? transitionFields[field.fieldId] : snapshot.normalized[field.fieldId])));
     if (required) {
@@ -343,28 +361,32 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
   // Background autosave must not disable a focused input: doing so blurs it and
   // closes the description editor. The autosave controller serializes newer drafts.
   const fieldBusy = busy && autosave.state !== "saving";
+  const fieldsDisabled = fieldBusy || loading || !available || Boolean(loadError);
   const formId = useId();
   const scheduleDisabled = fieldBusy || closing || Boolean(task?.archived);
-  const dueControl = dueField ? <section className="task-due-section" aria-label="Due date"><TaskDateField label="Due date" value={String(dueDate || "")} required={dueField.required && !dueField.hasDefaultValue} disabled={fieldBusy || loading || !available || Boolean(loadError)} onChange={(value) => { dirty.current = true; setDeadlineEdited(true); setValues((current) => ({ ...current, duedate: value })); }} /></section> : null;
+  const dueControl = dueField ? <TaskDateField label="Due date" value={String(dueDate || "")} required={dueField.required && !dueField.hasDefaultValue} disabled={fieldsDisabled} onChange={(value) => { dirty.current = true; setDeadlineEdited(true); setValues((current) => ({ ...current, duedate: value })); }} /> : null;
   const scheduleControls = <>
     <TaskScheduleField value={schedule} onChange={setScheduleChoice} disabled={scheduleDisabled} />
     <TaskRepeatField value={recurrence} onChange={setRecurrenceChoice} disabled={scheduleDisabled} />
   </>;
-  const schedulePreview = detected && (detectedDeadline && dueDate ? `Due ${scheduleLabel(String(dueDate))}`
-    : schedule.scheduledFor ? scheduleLabel(schedule.scheduledFor, schedule.scheduledTime) : "Schedule cleared");
+  const schedulePreview = detectedPlan && (schedule.scheduledFor
+    ? `Scheduled ${scheduleLabel(schedule.scheduledFor, schedule.scheduledTime)}` : "Schedule cleared");
+  const deadlinePreview = detectedDeadline && (dueDate ? `Due ${scheduleLabel(String(dueDate))}` : "Due date cleared");
   const reminderPreview = detectedReminder && (notifyAt
-    ? `Reminder · ${scheduleLabel(notifyAt.slice(0, 10), notifyAt.slice(11, 16))}` : "Reminder cleared");
-  const dateSuggestion = cleanedTitle ? <div className="item-actions">
-    <span role="status" className="muted">{[schedulePreview, detected && recurrence && `Repeats ${recurrence.frequency}`, reminderPreview].filter(Boolean).join(" · ")}</span>
+    ? `Reminder ${scheduleLabel(notifyAt.slice(0, 10), notifyAt.slice(11, 16))}` : "Reminder cleared");
+  const suggestedArea = detected?.area && (areas.find((area) => area.id === newAreaId)?.name || "Unassigned");
+  const shownPriority = titlePriority && priorityOptions.find((option) => option.id === (priorityId ?? values.priority))?.name;
+  const titleSuggestion = cleanedTitle ? <div className="item-actions">
+    <span role="status" className="muted">{[schedulePreview, deadlinePreview, reminderPreview, detectedPlan && recurrence && `Repeats ${recurrence.frequency}`, suggestedArea && `Area ${suggestedArea}`, shownPriority && `${shownPriority} priority`].filter(Boolean).join(" · ")}</span>
     <button type="button" disabled={busy || closing} onClick={() => setIgnoredTimingTitle(title)}>Keep in title</button>
   </div> : null;
   const currentStatus = context?.issue?.fields.status as { id?: string; name?: string } | undefined;
   const currentStatusId = String(currentStatus?.id || task?.jiraStatusId || "current");
   const reminderControl = <ReminderField value={task?.archived && !target ? "" : notifyAt} onChange={setNotifyAt} fired={Boolean(task?.notifyFired && task.notifyAt && localDateTime(task.notifyAt) === notifyAt)} formId={formId} disabled={fieldBusy || loading || Boolean(task?.archived && !target) || transition?.to.category === "done"} />;
+  const dateControls = <div className="task-date-pair">{reminderControl}{dueControl}</div>;
   const tagControl = <TaskTags
     tags={tags}
     selected={task ? (task.tags || []).map((tag) => tag.id) : newTagIds ?? inheritedTagIds}
-    onManage={onManageTags}
     shortcutsEnabled={tagShortcutsEnabled}
     disabled={task ? taggingId === task.id : busy || closing}
     onChange={(id, assigned) => {
@@ -380,11 +402,11 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
     <form ref={form} onSubmit={submit}>
       {serverError || loadError || validationError ? <p className="notice error" role="alert">{loadError || serverError || validationError}</p> : null}
       <label>Title<input ref={titleInput} required maxLength={255} placeholder="e.g. Call Sam tomorrow at 4pm" value={String(values.summary || "")} disabled={busy || closing} onChange={(event) => setValues((current) => ({ ...current, summary: event.target.value }))} /></label>
-      {dateSuggestion}
+      {titleSuggestion}
       <p className="muted quick-task-area">{areas.find((area) => area.id === newAreaId)?.name || "Unassigned"}</p>
       <details className="quick-task-schedule"><summary>Schedule{schedule.scheduledFor && !detected ? ` · ${scheduleLabel(schedule.scheduledFor, schedule.scheduledTime)}` : ""}</summary>{scheduleControls}</details>
       {reminderControl}
-      {tagControl}
+      {tags.length ? <div className="standalone-task-tags">{tagControl}</div> : null}
       <div className="form-actions quick-task-actions">
         <button type="button" disabled={busy || closing} onClick={() => { setValidationError(""); setFullCreate(true); }}>More details</button>
         <button type="button" disabled={busy || closing} onClick={onClose}>Cancel</button>
@@ -418,20 +440,20 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
       {parentTask ? <p className="jira-context">Subtask of <JiraTaskLink jiraKey={parentTask.jiraKey} onOpen={() => void leave()} /> · <strong>{parentTask.title}</strong> <WebJiraLink jiraKey={parentTask.jiraKey} href={parentTask.jiraUrl} /></p> : null}
       {task ? <p className="jira-context issue-links"><JiraTaskLink jiraKey={task.jiraKey} onOpen={() => void leave(() => onOpenTask?.(task.id))} /><span>· {task.projectKey} · {task.issueType}</span><WebJiraLink jiraKey={task.jiraKey} href={task.jiraUrl} /></p> : null}
       {!context && task ? <p><strong>{task.title}</strong></p> : null}
-      <TaskProgressSlider value={completionPercent} onCommit={setCompletionPercent} disabled={fieldBusy || loading || closing} />
-      <fieldset disabled={fieldBusy || loading || !available || Boolean(loadError)}>{fields.filter((field) => field.fieldId !== "duedate").map((field) => <Fragment key={field.fieldId}><JiraFieldInput key={field.fieldId} field={field} value={values[field.fieldId]} autoFocus={!task && field.fieldId === "summary"} accountId={context?.accountId || ""} disabled={fieldBusy || loading} onChange={(value) => {
+      <div className="task-overview">
+        <TaskProgressSlider value={completionPercent} onCommit={setCompletionPercent} disabled={fieldBusy || loading || closing} />
+        <TaskArea areas={areas} value={task ? task.areaId : newAreaId} inherited={isSubtask} disabled={busy} onChange={(id) => { if (task) onSetArea(task, id); else setAreaChoice(id); }} />
+      </div>
+      {fields.filter((field) => field.fieldId !== "duedate").map((field) => <Fragment key={field.fieldId}><JiraFieldInput field={field} value={field.fieldId === "priority" ? priorityId ?? values.priority : values[field.fieldId]} autoFocus={!task && field.fieldId === "summary"} accountId={context?.accountId || ""} disabled={fieldsDisabled} descriptionActions={field.fieldId === "description" ? tagControl : undefined} onChange={(value) => {
         dirty.current = true;
-        if (field.fieldId === "priority") priorityChosen.current = true;
+        if (field.fieldId === "priority") setPriorityChosen(true);
         const parent = !task && field.fieldId === "parent" ? tasks.find((row) => row.jiraKey === value) : undefined;
-        const priorityField = context?.fields.find((entry) => entry.fieldId === "priority");
-        const inherited = parent && priorityField && !priorityChosen.current ? inheritedPriority(priorityField.allowedValues, { id: parent.jiraPriorityId, name: parent.jiraPriority }) : undefined;
+        const inherited = parent && priorityField && !priorityChosen ? inheritedPriority(priorityField.allowedValues, { id: parent.jiraPriorityId, name: parent.jiraPriority }) : undefined;
         setValues((current) => ({ ...current, [field.fieldId]: value, ...(inherited ? { priority: inherited } : {}) }));
-      }} />{field.fieldId === "summary" ? dateSuggestion : null}{field.fieldId === "description" && task ? <JiraUploadedFiles taskId={task.id} files={activity.data?.attachments || []} busy={activity.busy} error={activity.fileError} onRemove={(attachmentId) => void activity.mutate("attachment-delete", { attachmentId, confirmDelete: true })} /> : null}</Fragment>)}
-      {task && context ? <WorkflowButtons options={[{ id: currentStatusId, name: currentStatus?.name || task.state || "Current" }, ...(context.transitions || []).map((entry) => ({ id: entry.to.id, name: entry.to.name }))]} value={target || currentStatusId} disabled={busy} onChange={(value) => { dirty.current = true; setTarget(value === currentStatusId ? "" : value); if (context.transitions?.find((entry) => entry.to.id === value)?.to.category === "done") setNotifyAt(""); setTransitionFields({}); }} /> : null}
-      {requiredTransitionFields.map((field) => <JiraFieldInput key={field.fieldId} field={field} value={transitionFields[field.fieldId]} accountId={context?.accountId || ""} disabled={busy} onChange={(value) => setTransitionFields((current) => ({ ...current, [field.fieldId]: value }))} />)}
-      </fieldset>
-      <TaskArea areas={areas} value={task ? task.areaId : isSubtask ? (parentTask || tasks.find((row) => row.jiraKey === values.parent))?.areaId || null : newAreaId} inherited={isSubtask} disabled={busy} onManage={onManageAreas} onChange={(id) => { if (task) onSetArea(task, id); else setNewAreaId(id); }} />
-      {tagControl}
+      }} />{field.fieldId === "summary" ? titleSuggestion : null}{field.fieldId === "description" && task ? <JiraUploadedFiles taskId={task.id} files={activity.data?.attachments || []} busy={fieldsDisabled || activity.busy} error={activity.fileError} onRemove={(attachmentId) => void activity.mutate("attachment-delete", { attachmentId, confirmDelete: true })} /> : null}</Fragment>)}
+      {!fields.some((field) => field.fieldId === "description") && tags.length ? <div className="standalone-task-tags">{tagControl}</div> : null}
+      {task && context ? <WorkflowButtons options={[{ id: currentStatusId, name: currentStatus?.name || task.state || "Current" }, ...(context.transitions || []).map((entry) => ({ id: entry.to.id, name: entry.to.name }))]} value={target || currentStatusId} disabled={busy || fieldsDisabled} onChange={(value) => { dirty.current = true; setTarget(value === currentStatusId ? "" : value); if (context.transitions?.find((entry) => entry.to.id === value)?.to.category === "done") setNotifyAt(""); setTransitionFields({}); }} /> : null}
+      {requiredTransitionFields.map((field) => <JiraFieldInput key={field.fieldId} field={field} value={transitionFields[field.fieldId]} accountId={context?.accountId || ""} disabled={busy || fieldsDisabled} onChange={(value) => setTransitionFields((current) => ({ ...current, [field.fieldId]: value }))} />)}
       {!task && !isSubtask && context?.issueTypes?.some((type) => type.subtask) ? <section className="subtasks-section"><h3>Subtasks</h3>{children.map((child, index) => <fieldset className="subtask-draft" key={child.requestId} disabled={busy}><div className="section-heading"><strong>Subtask {index + 1}</strong><button type="button" className="danger" onClick={() => setChildren((current) => current.filter((entry) => entry.requestId !== child.requestId))}>Remove subtask</button></div>
         <TaskProgressSlider
           value={child.completionPercent ?? 0}
@@ -440,12 +462,11 @@ export function JiraTaskEditor({ task, parentTask, tasks, session, busy, availab
         />
         {childFields.length ? childFields.map((field) => <JiraFieldInput key={field.fieldId} field={field} value={child.fields[field.fieldId]} autoFocus={field.fieldId === "summary"} accountId={context.accountId} disabled={busy} onChange={(value) => setChildren((current) => current.map((entry) => entry.requestId === child.requestId ? { ...entry, fields: { ...entry.fields, [field.fieldId]: value } } : entry))} />) : <p role="status">Loading subtask fields…</p>}</fieldset>)}<button type="button" disabled={fieldBusy || loading} onClick={() => setChildren((current) => [...current, { requestId: crypto.randomUUID(), fields: { ...(childContext ? defaultValues(childContext.fields, values.priority) : {}), ...(values.priority ? { priority: values.priority } : {}) } }])}>+ Add subtask</button></section> : null}
       <section className="task-schedule-section" aria-label="Schedule">{scheduleControls}</section>
-      {!task ? reminderControl : null}
+      {!task ? dateControls : null}
 
     </form>
     {task && !isSubtask ? <section className="subtasks-section"><div className="section-heading"><h3>Subtasks ({subtasks.length})</h3><button type="button" disabled={fieldBusy || loading || !available} onClick={() => void leave(() => onAddSubtask?.(task))}>+ Add subtask</button></div>{activeSubtasks.map(renderSubtask)}{completedSubtasks.length ? <details className="completed-subtasks"><summary>Completed subtasks ({completedSubtasks.length})</summary>{completedSubtasks.map(renderSubtask)}</details> : null}{!subtasks.length ? <p className="muted">No subtasks yet.</p> : null}</section> : null}
-    {task ? <JiraActivity key={task.id} task={task} tasks={tasks} data={activity.data} busy={activity.busy} error={activity.error} mutate={activity.mutate} onOpenTask={(id) => void leave(() => onOpenTask?.(id))} afterComments={reminderControl} footer={<>{dueControl}{formActions}{onDelete ? <section className="delete-task-section"><button type="button" className="danger" disabled={busy} onClick={() => void onDelete()}>Delete task</button></section> : null}</>} /> : null}
-    {!task ? dueControl : null}
+    {task ? <JiraActivity key={task.id} task={task} tasks={tasks} data={activity.data} busy={activity.busy} error={activity.error} mutate={activity.mutate} onOpenTask={(id) => void leave(() => onOpenTask?.(id))} afterComments={dateControls} footer={<>{formActions}{onDelete ? <section className="delete-task-section"><button type="button" className="danger" disabled={busy} onClick={() => void onDelete()}>Delete task</button></section> : null}</>} /> : null}
     {!task ? formActions : null}
 
   </TaskModal>;
