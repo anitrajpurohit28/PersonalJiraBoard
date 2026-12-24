@@ -21,6 +21,7 @@ export async function POST(request: Request) {
     if (payload.tagsMigrated !== true) await initializeJiraTags();
     const areaSync = payload.areasMigrated === true ? areaSyncInfo(payload) : (await initializeJiraAreas()).sync;
     const board = options.includeBoard === true ? await readBoardSnapshot(await ensureTaskSchema(), areaSync) : undefined;
-    return Response.json({ ...result, board, connected: payload.connected, connectionError: payload.connectionError, message: payload.message, queue: payload.queue });
+    const { connected, connectionError, message, phase, paused, hasCredential, credentialSource, queue } = payload;
+    return Response.json({ ...result, board, connected, connectionError, message, phase, paused, hasCredential, credentialSource, queue });
   } catch (error) { return errorResponse(error, "Unable to sync Jira."); }
 }

@@ -71,7 +71,7 @@ test("schedule updates, an unknown acceptance and explicit clearing replay safel
   const changes = await broker.command("issues");
   assert.deepEqual(changes.issues.find(({ key }) => key === "KAN-1").schedule, moved);
   await broker.changeLocalMode({ action: "leave", sync: true, schedules: [{ key: "KAN-1", schedule: allDay }] });
-  fixture.afterFaults.set("PUT /rest/api/3/issue/KAN-1", true);
+  fixture.afterFaults.set(`PUT /rest/api/3/issue/KAN-1/properties/${SCHEDULE_PROPERTY}`, true);
   assert.equal(await broker.tick(), false);
   assert.equal(broker.publicStatus().queue.entries[0].status, "pending");
   assert.deepEqual(remoteSchedule(fixture.issues.get("KAN-1")), scheduled);
@@ -135,4 +135,46 @@ test("undo restores a legacy schedule locally and pending backfill skips an exis
   assert.equal(broker.publicStatus().queue.pending, 0);
   assert.deepEqual(remoteSchedule(fixture.issues.get("KAN-1")), clear);
   assert.equal(fixture.issues.get("KAN-1").fields.customfield_124, enteredInJira);
+});
+
+test("Sync now retries the old properties-only schedule failures and leaves other failures for review", async () => {
+  const fixture = jiraFixture();
+  const broker = connection(fixture);
+  await broker.tick();
+  await broker.changeLocalMode({ action: "enable" });
+  await broker.command("schedule", { key: "KAN-1", schedule: scheduled });
+  await broker.command("schedule", { key: "KAN-2", schedule: allDay });
+
+  const scheduleWrite = (key) => `PUT /rest/api/3/issue/${key}/properties/${SCHEDULE_PROPERTY}`;
+  fixture.faults.set(scheduleWrite("KAN-1"), { status: 400, payload: { errorMessages: ["one of 'fields' or 'update' required"] } });
+  fixture.faults.set(scheduleWrite("KAN-2"), { status: 403 });
+  await broker.changeLocalMode({ action: "leave", sync: true });
+  await broker.tick();
+  const queue = broker.publicStatus().queue;
+  assert.equal(queue.attention, 2);
+  assert.deepEqual(broker.workspace.viewIssue("KAN-1").schedule, scheduled);
+
+  fixture.faults.clear();
+  const restarted = connection(fixture);
+  await restarted.connect();
+  await restarted.command("issues");
+  assert.equal(restarted.publicStatus().queue.attention, 2);
+  const synced = await restarted.command("issues", { refresh: true });
+  assert.deepEqual(remoteSchedule(fixture.issues.get("KAN-1")), scheduled);
+  assert.deepEqual(synced.queue.entries.map(({ key, status }) => [key, status]), [["KAN-2", "failed"]]);
+  assert.equal(fixture.issues.get("KAN-2").properties?.[SCHEDULE_PROPERTY], undefined);
+});
+
+test("a rejected display field still saves the schedule on the issue", async () => {
+  const fixture = jiraFixture();
+  fixture.state.scheduleField = true;
+  const broker = connection(fixture);
+  await broker.tick();
+  fixture.faults.set("PUT /rest/api/3/issue/KAN-1", { status: 400 });
+  await broker.command("schedule", { key: "KAN-1", schedule: scheduled });
+  await broker.tick();
+  assert.equal(broker.publicStatus().queue.pending, 0);
+  const issue = fixture.issues.get("KAN-1");
+  assert.equal(issue.fields.customfield_124, undefined);
+  assert.deepEqual(remoteSchedule(issue), scheduled);
 });

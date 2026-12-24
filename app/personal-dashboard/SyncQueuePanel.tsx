@@ -46,7 +46,7 @@ export function SyncQueuePanel({ session, status, syncError, targetKey, syncing,
       {canSync ? <>
         <button type="button" disabled={connectionBusy || syncing || busy} onClick={onSync}>Sync now</button>
         <button type="button" disabled={connectionBusy || busy} onClick={onPause}>Pause sync</button>
-      </> : <button type="button" disabled={connectionBusy || busy} onClick={onConnect}>{session?.paused && session.phase !== "error" ? "Resume sync" : "Connect Jira"}</button>}
+      </> : <button type="button" disabled={connectionBusy || syncing || busy} onClick={onConnect}>{session?.paused && session.phase !== "error" ? "Resume sync" : "Connect Jira"}</button>}
     </div> : null}
     {error ? <p className="notice error" role="alert">{error}</p> : null}
     {shownQueue?.pending ? <p className="muted">{shownQueue.pending} pending{shownQueue.attention ? ` · ${shownQueue.attention} need attention` : ""}</p> : null}

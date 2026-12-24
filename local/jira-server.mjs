@@ -92,6 +92,7 @@ export function createJiraHelperServer(broker = new JiraConnection(), updater = 
         }
         result = { ...broker.publicStatus(), calendar: data };
       }
+      else if (request.method === "POST" && pathname === "/api/jira/pause") result = broker.pause();
       else if (request.method === "POST" && pathname === "/api/jira/disconnect") result = broker.disconnect();
       else if (request.method === "POST" && pathname.startsWith("/api/jira/")) {
         const action = pathname.slice("/api/jira/".length);

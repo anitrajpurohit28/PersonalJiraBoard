@@ -195,7 +195,13 @@ export default function PersonalBoard() {
         if (revision !== modeRevision.current) return;
         applyBoard(result.board, orderWrite);
         seenRevision.current = result.queue?.revision ?? seenRevision.current;
-        setSession((current) => current && result.queue && result.queue.revision >= (current.queue?.revision ?? -1) ? { ...current, queue: result.queue } : current);
+        setSession((current) => {
+          const { queue, connected, phase, paused, hasCredential, credentialSource, connectionError, message } = result;
+          if (!current || !queue || queue.revision < (current.queue?.revision ?? -1)) return current;
+          return force && current.syncMode === "normal"
+            ? { ...current, queue, connected, phase, paused, hasCredential, credentialSource, connectionError, message }
+            : { ...current, queue };
+        });
         setSyncError(force && !result.connected ? result.connectionError || result.message || "Unable to reach Jira." : "");
         if (force && result.connected) {
           setMessage(result.queue?.attention ? "Some Jira changes need attention."
@@ -203,7 +209,6 @@ export default function PersonalBoard() {
             : "Jira sync complete.");
         }
       } catch (error) {
-        // The session endpoint remains authoritative for the connection.
         if (revision === modeRevision.current) setSyncError(error instanceof Error ? error.message : "Unable to sync tasks. Your changes remain saved on this device.");
       }
     })().finally(() => {
@@ -527,13 +532,28 @@ export default function PersonalBoard() {
 
   async function connect(token = "", remember = false) {
     setConnectingBusy(true);
-    try { setError(""); const next = await requestJson("/api/jira/session", { method: "POST", body: JSON.stringify({ action: "connect", apiToken: token || undefined, remember }) }); setSession(next); if (!next.connected) throw new Error(next.connectionError || next.message || "Jira did not connect. Check your account, token and network, then try again."); setShowConnection(false); seenRevision.current = -1; void sync(true); }
-    catch (error) { setQueueTarget(null); setShowConnection(true); setError(error instanceof Error ? error.message : "Unable to connect."); }
-    finally { setConnectingBusy(false); }
+    let askForToken = showConnection || Boolean(token);
+    try {
+      setError(""); setSyncError("");
+      const next: JiraSession = await requestJson("/api/jira/session", { method: "POST", body: JSON.stringify({ action: "connect", apiToken: token || undefined, remember }) });
+      setSession(next);
+      if (!next.connected) {
+        askForToken ||= !next.hasCredential || (next.phase === "error" && next.paused === true);
+        throw new Error(next.connectionError || next.message || "Unable to connect to Jira.");
+      }
+      setShowConnection(false);
+      seenRevision.current = -1;
+      void sync(true);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Unable to connect to Jira.";
+      if (askForToken || (error as { status?: number }).status === 401) {
+        setQueueTarget(null); setShowConnection(true); setError(detail);
+      } else setSyncError(detail);
+    } finally { setConnectingBusy(false); }
   }
 
   function reconnect() {
-    if (localMode) return;
+    if (localMode || modeBusy || connecting || connectingBusy || syncing || syncInFlight.current) return;
     if (session?.syncMode === "held") {
       setQueueTarget(null); setModeError(""); setModeDialog("resume"); return;
     }
@@ -544,7 +564,7 @@ export default function PersonalBoard() {
   async function pauseSync() {
     setConnectingBusy(true);
     try {
-      const next = await requestJson("/api/jira/session", { method: "POST", body: JSON.stringify({ action: "disconnect" }) });
+      const next = await requestJson("/api/jira/session", { method: "POST", body: JSON.stringify({ action: "pause" }) });
       setSession(next); setSyncError(""); announceBoardActivity();
     } catch (error) { setSyncError(error instanceof Error ? error.message : "Unable to pause Jira sync."); }
     finally { setConnectingBusy(false); }
@@ -558,7 +578,7 @@ export default function PersonalBoard() {
       modeRevision.current++;
       setSession(next);
       seenRevision.current = next.queue?.revision ?? -1;
-      setModeDialog(null); setQueueTarget(null); setSyncError("");
+      setModeDialog(null); setQueueTarget(null); setShowConnection(false); setSyncError("");
       setMessage(action === "enable" ? "Local Mode is on. Jira sync is blocked."
         : upload ? "Jira sync approved." : "Local Mode is off. Your saved changes remain on this device until you approve syncing.");
       if (upload) void sync(true);

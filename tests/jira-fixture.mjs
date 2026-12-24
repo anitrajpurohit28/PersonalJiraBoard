@@ -108,7 +108,17 @@ export function jiraFixture() {
       return finish({ key, id: key }, 201);
     }
     let match = path.match(/^\/rest\/api\/3\/issue\/([A-Z][A-Z0-9_]*-\d+)\/properties\/(.+)$/);
-    if (match) { const value = issues.get(match[1])?.properties?.[match[2]]; return value ? reply({ value }) : reply({}, 404); }
+    if (match) {
+      const current = issues.get(match[1]);
+      if (!current) return reply({}, 404);
+      const key = match[2], value = current.properties?.[key];
+      if (method === "PUT") {
+        current.properties = { ...current.properties, [key]: structuredClone(body) };
+        if (afterFaults.delete(`${method} ${path}`)) throw new Error("Response lost after save");
+        return new Response(null, { status: value === undefined ? 201 : 200 });
+      }
+      return value === undefined ? reply({}, 404) : reply({ key, value });
+    }
     match = path.match(/^\/rest\/api\/3\/issue\/([A-Z][A-Z0-9_]*-\d+)\/comment(?:\/(\d+))?$/);
     if (match) {
       if (!issues.has(match[1])) return reply({}, 404);
@@ -158,6 +168,7 @@ export function jiraFixture() {
         current.fields.status = structuredClone(statuses.find((status) => `to-${status.id}` === body.transition.id));
         current.fields.updated = updated(); return finish(null, 204);
       }
+      if (method === "PUT" && !body.fields && !body.update) return reply({ errorMessages: ["one of 'fields' or 'update' required"] }, 400);
       if (method === "PUT") { for (const change of body.update?.labels || []) { if (change.add && !current.fields.labels.includes(change.add)) current.fields.labels.push(change.add); if (change.remove) current.fields.labels = current.fields.labels.filter((label) => label !== change.remove); } Object.assign(current.fields, body.fields); if (body.properties?.length) current.properties = { ...current.properties, ...Object.fromEntries(body.properties.map(({ key, value }) => [key, value])) }; fillArea(current.fields); if (body.fields?.priority) current.fields.priority = priorities.find((p) => p.id === body.fields.priority.id); current.fields.updated = updated(); return finish(null, 204); }
       if (method === "DELETE") {
         if ((current.fields.subtasks || []).some((child) => issues.has(child.key))) return reply({ errorMessages: ["Delete subtasks first"] }, 400);

@@ -13,6 +13,7 @@ const uuid = (value) => typeof value === "string" && /^[a-f0-9-]{36}$/i.test(val
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const retryable = (error) => error.retryable || error.status >= 500 || error.status === 429;
 const changesWorkflow = (payload) => Boolean(payload.targetStatusId || payload.targetColumnId || payload.action);
+const scheduleOnlyEditRejected = /one of ['"]fields['"] or ['"]update['"] required/i;
 const freshState = () => ({ version: 1, configId: configurationId, revision: 1, syncMode: "normal", tagCatalog: emptyTagCatalog(), tagsMigrated: false, areasMigrated: false, areaMessage: "", profile: null, issues: {}, createContexts: {}, editContexts: {}, details: {}, legacySchedules: {}, queue: [], aliases: {}, itemAliases: {}, deletedKeys: [], recentCreates: {}, requests: {}, lastSyncedAt: null });
 const workflowStatuses = (profile) => {
   const board = profile?.metadata.columns?.flatMap((column) => column.statuses) || [];
@@ -496,8 +497,13 @@ export class JiraWorkspace {
       this.queueSchedule(entry.key, entry.schedule, { seed: true });
     }
   }
-  async seedSchedules(schedules) {
-    await this.transaction(() => this.enqueueScheduleBackfill(schedules));
+  async prepareScheduleSync(schedules = []) {
+    const retry = this.state.queue.filter((op) => op.type === "schedule" && op.status === "failed" && scheduleOnlyEditRejected.test(op.error));
+    if (Array.isArray(schedules) && !schedules.length && !retry.length) return;
+    await this.transaction(() => {
+      this.enqueueScheduleBackfill(schedules);
+      for (const op of retry) { op.status = "pending"; op.error = ""; }
+    });
   }
   async schedule(key, { schedule, previousSchedule, undo: undoRequest }) {
     const undo = readBoardUndo(undoRequest, Date.parse(this.now()));

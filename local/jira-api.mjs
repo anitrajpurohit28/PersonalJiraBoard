@@ -83,7 +83,7 @@ export class JiraApi {
     let result;
     try {
       const body = await response.text();
-      if (!body && response.ok && method === "PUT" && pathname.startsWith("/rest/api/3/user/properties/")) return null;
+      if (!body && response.ok && method === "PUT" && /^\/rest\/api\/3\/(?:user|issue\/[^/]+)\/properties\//.test(pathname)) return null;
       if (!body && method === "POST" && pathname === "/rest/api/3/issueLink" && response.status === 201) return null;
       result = JSON.parse(body);
     }
@@ -279,27 +279,29 @@ export class JiraApi {
       const updatedAt = new Date(Math.max(Date.now(), (Date.parse(current.scheduleUpdatedAt) || 0) + 1)).toISOString();
       const property = scheduleProperty(schedule, updatedAt);
       const dateTime = jiraScheduledStart(schedule);
-      const body = { properties: [property] };
-      if (this.scheduleFieldId && dateTime !== undefined && (!seed || !current.fields[this.scheduleFieldId])) {
+      const fieldId = this.scheduleFieldId;
+      const alreadySet = JSON.stringify(current.schedule) === JSON.stringify(schedule);
+      let needsProperty = !alreadySet;
+      if (fieldId && dateTime !== undefined && (!seed || !current.fields[fieldId]) &&
+          normalizedDate(current.fields[fieldId]) !== normalizedDate(dateTime)) {
         const edit = await this.request(`/rest/api/3/issue/${key}/editmeta`).catch((error) => {
           if ([403, 404].includes(error.status)) return null;
           throw error;
         });
         const fields = edit?.fields;
-        if (scheduledStartField(fields) === this.scheduleFieldId && (!fields[this.scheduleFieldId]?.required || dateTime !== null)) {
-          body.fields = { [this.scheduleFieldId]: dateTime };
+        if (scheduledStartField(fields) === fieldId && (!fields[fieldId]?.required || dateTime !== null)) {
+          const body = { fields: { [fieldId]: dateTime }, ...(needsProperty ? { properties: [property] } : {}) };
+          try {
+            await this.request(`/rest/api/3/issue/${key}`, { method: "PUT", body });
+            needsProperty = false;
+          } catch (error) {
+            if (error.status !== 400) throw error;
+            // The display field is optional. Keep the schedule if Jira rejects that field.
+          }
         }
       }
-      const alreadySet = JSON.stringify(current.schedule) === JSON.stringify(schedule);
-      const fieldsChanged = body.fields && normalizedDate(current.fields[this.scheduleFieldId]) !== normalizedDate(dateTime);
-      if (!alreadySet || fieldsChanged) {
-        try { await this.request(`/rest/api/3/issue/${key}`, { method: "PUT", body }); }
-        catch (error) {
-          if (!body.fields || error.status !== 400) throw error;
-          // If a Jira screen changes between metadata and write, preserve the
-          // schedule on the issue even if its optional display field is rejected.
-          await this.request(`/rest/api/3/issue/${key}`, { method: "PUT", body: { properties: [property] } });
-        }
+      if (needsProperty) {
+        await this.request(`/rest/api/3/issue/${key}/properties/${property.key}`, { method: "PUT", body: property.value });
       }
       return { issue: { ...current, schedule, scheduleUpdatedAt: alreadySet ? current.scheduleUpdatedAt : updatedAt } };
     });

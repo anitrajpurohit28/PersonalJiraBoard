@@ -32,6 +32,7 @@ export class JiraConnection {
       hasCredential: this.hasCredential, credentialSource: this.credentialSource, queue: this.workspace.queueSummary(),
     };
   }
+  credential() { return this.sessionCredential ?? this.loadToken(); }
   async status() {
     await this.workspace.load();
     if (this.syncBlocked) return this.publicStatus();
@@ -39,7 +40,7 @@ export class JiraConnection {
       this.bootChecked = true;
       const generation = this.generation;
       try {
-        const saved = await this.loadToken();
+        const saved = await this.credential();
         if (this.generation !== generation) return this.publicStatus();
         this.hasCredential = Boolean(saved); this.credentialSource = saved?.source || null;
         if (saved && this.workspace.state.lastSyncedAt) {
@@ -49,7 +50,9 @@ export class JiraConnection {
           // The first connection needs a snapshot to populate the offline board.
           void this.tick().catch(() => {});
         }
-      } catch (error) { this.phase = "error"; this.message = error.message; }
+      } catch (error) {
+        if (this.generation === generation) { this.phase = "error"; this.message = error.message; }
+      }
     }
     return this.publicStatus();
   }
@@ -80,8 +83,9 @@ export class JiraConnection {
     this.connectionError = null;
     this.phase = "connecting"; this.message = "Connecting to Jira…";
     this.connecting = (async () => {
-      const saved = payload.apiToken ? { token: validateApiToken(payload.apiToken), source: "entered for this session" } : this.sessionCredential || await this.loadToken();
+      const saved = payload.apiToken ? { token: validateApiToken(payload.apiToken), source: "entered for this session" } : await this.credential();
       if (generation !== this.generation || this.syncBlocked) throw jiraError("The Jira connection was cancelled.", 409);
+      if (!payload.apiToken) { this.hasCredential = Boolean(saved); this.credentialSource = saved?.source ?? null; }
       if (!saved) throw jiraError("Add your Jira API token to config/credentials.json or enter it in Connect Jira.", 401);
       const client = this.createClient(saved.token); this.connectingClient = client;
       await client.initialise();
@@ -120,12 +124,16 @@ export class JiraConnection {
     this.client?.close(); this.connectingClient?.close();
     this.client = null; this.connectingClient = null; this.connecting = null; this.connectionError = null;
   }
-  disconnect() {
+  pause() {
     this.stopTransport();
-    this.paused = true; this.bootChecked = true; this.sessionCredential = null;
-    if (this.credentialSource === "entered for this session") { this.hasCredential = false; this.credentialSource = null; }
+    this.paused = true; this.bootChecked = true;
     this.phase = "paused"; this.message = "Sync paused. You can work offline; reconnect Jira to upload your saved changes.";
     return this.publicStatus();
+  }
+  disconnect() {
+    this.sessionCredential = null;
+    if (this.credentialSource === "entered for this session") { this.hasCredential = false; this.credentialSource = null; }
+    return this.pause();
   }
   async changeLocalMode({ action, sync, schedules } = {}) {
     await this.workspace.load();
@@ -203,10 +211,10 @@ export class JiraConnection {
     if (action === "queue") return { ...this.publicStatus(), ...this.workspace.snapshot() };
     if (action === "issues" && (payload.refresh === true || payload.retryPending === true)) {
       if (this.syncBlocked) throw jiraError("Approve Jira sync before uploading or refreshing tasks.", 409);
-      if (payload.refresh === true && payload.schedules !== undefined) {
+      if (payload.refresh === true) {
         await this.workspace.run(() => {
           if (this.syncBlocked) throw jiraError("Approve Jira sync before uploading task schedules.", 409);
-          return this.workspace.seedSchedules(payload.schedules);
+          return this.workspace.prepareScheduleSync(payload.schedules);
         });
       }
       await this.tick({ refresh: payload.refresh === true });
